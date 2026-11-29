@@ -1,4 +1,10 @@
-# Boxlet: Minimal OCI-Compatible Container Runtime & Programmable Execution Engine
+<p align="center">
+  <img src="assets/brand/boxlet-avatar.svg" alt="Boxlet mark" width="72" height="72">
+</p>
+
+# Boxlet
+
+**Execution, by design.** Minimal OCI-compatible container runtime & programmable execution engine.
 
 [![CI](https://github.com/creova-gif/boxlet/actions/workflows/ci.yml/badge.svg)](https://github.com/creova-gif/boxlet/actions/workflows/ci.yml)
 [![Release](https://github.com/creova-gif/boxlet/actions/workflows/release.yml/badge.svg)](https://github.com/creova-gif/boxlet/actions/workflows/release.yml)
