@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Boxlet — Execution, by design.</title>
+<meta name="description" content="Boxlet: a minimal OCI-compatible container runtime and programmable execution engine for AI agents and developer infrastructure. MIT licensed.">
+<link rel="icon" href="../assets/brand/boxlet-favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/brand/tokens.css">
+<style>
+  * { margin: 0; box-sizing: border-box; }
+  body { background: var(--color-background); color: var(--color-text);
+         font: 400 var(--text-body)/var(--leading-body) var(--font-text);
+         -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 var(--spacing-6); }
+  .kicker { font: 500 var(--text-label)/1 var(--font-mono);
+            letter-spacing: var(--tracking-kicker); text-transform: uppercase;
+            color: var(--color-rust); }
+  /* nav */
+  nav { display: flex; align-items: center; justify-content: space-between;
+        padding: var(--spacing-6) 0; border-bottom: 1px solid var(--color-border); }
+  nav .brand { display: flex; align-items: center; gap: var(--spacing-3);
+               font: 500 15px/1 var(--font-mono); letter-spacing: .06em; }
+  nav .brand img { width: 24px; height: 24px; }
+  nav a { color: var(--color-text-muted); text-decoration: none;
+          font: 500 12px/1 var(--font-mono); letter-spacing: .08em;
+          text-transform: uppercase; margin-left: var(--spacing-6); }
+  nav a:hover { color: var(--color-rust); }
+  /* hero */
+  .hero { padding: var(--spacing-24) 0 var(--spacing-16) 0; }
+  .hero h1 { font: 700 var(--text-hero)/var(--leading-heading) var(--font-display);
+             letter-spacing: var(--tracking-tight); max-width: 14ch;
+             margin: var(--spacing-6) 0 var(--spacing-4); }
+  .hero h1 .cell { color: var(--color-rust); }
+  .hero .tag { font: 500 14px/1 var(--font-mono); letter-spacing: .12em;
+               text-transform: uppercase; color: var(--color-text-muted);
+               margin-bottom: var(--spacing-6); }
+  .hero p.lede { max-width: 52ch; color: var(--color-text-muted); font-size: 17px; }
+  .hero .ctas { display: flex; gap: var(--spacing-3); margin-top: var(--spacing-8); }
+  .btn { display: inline-flex; align-items: center; gap: 8px;
+         padding: 12px 20px; border: 1px solid var(--color-ink);
+         font: 500 12.5px/1 var(--font-mono); letter-spacing: .08em;
+         text-transform: uppercase; text-decoration: none;
+         transition: background var(--dur-fast) var(--ease-out); }
+  .btn.primary { background: var(--color-ink); color: var(--color-paper); }
+  .btn.primary:hover { background: var(--color-rust); border-color: var(--color-rust); }
+  .btn.ghost { color: var(--color-ink); }
+  .btn.ghost:hover { background: var(--color-surface); }
+  /* terminal card */
+  .term { background: var(--color-forge); color: var(--color-bone);
+          border-radius: var(--radius-md); padding: var(--spacing-6);
+          font: 500 13px/1.7 var(--font-mono); margin-top: var(--spacing-12);
+          overflow-x: auto; }
+  .term .p { color: #8fa8bb; } .term .ok { color: var(--color-ember); }
+  .term .c  { color: #6f7f6f; }
+  /* feature grid */
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr);
+          border-top: 1px solid var(--color-border);
+          border-left: 1px solid var(--color-border);
+          margin: var(--spacing-16) 0; }
+  .grid .cell { padding: var(--spacing-6);
+                border-right: 1px solid var(--color-border);
+                border-bottom: 1px solid var(--color-border); }
+  .grid h3 { font: 600 var(--text-h3)/1.2 var(--font-display);
+             margin: var(--spacing-3) 0 var(--spacing-2); }
+  .grid p { color: var(--color-text-muted); font-size: 13.5px; }
+  .grid .num { font: 500 11px/1 var(--font-mono); color: var(--color-rust); }
+  /* claims bar */
+  .claims { display: flex; flex-wrap: wrap; gap: var(--spacing-4);
+            border: 1px solid var(--color-border); padding: var(--spacing-4) var(--spacing-6);
+            margin-bottom: var(--spacing-16); background: var(--color-surface); }
+  .claims span { font: 500 11.5px/1.6 var(--font-mono); color: var(--color-text-muted); }
+  .claims b { color: var(--color-verified); font-weight: 500; }
+  /* footer */
+  footer { border-top: 1px solid var(--color-border);
+           padding: var(--spacing-8) 0 var(--spacing-12);
+           display: flex; justify-content: space-between; flex-wrap: wrap;
+           gap: var(--spacing-4); font: 500 11.5px/1.8 var(--font-mono);
+           color: var(--color-text-muted); }
+  footer a { color: var(--color-text); text-decoration: none; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; }
+    .hero h1 { font-size: 40px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <nav>
+    <span class="brand"><img src="../assets/brand/boxlet-mark.svg" alt="Boxlet mark [■]">BOXLET</span>
+    <span>
+      <a href="https://github.com/creova-gif/boxlet">GitHub</a>
+      <a href="https://github.com/creova-gif/boxlet/tree/main/docs">Docs</a>
+      <a href="https://github.com/creova-gif/boxlet/blob/main/docs/THREAT_MODEL.md">Threat model</a>
+    </span>
+  </nav>
+
+  <section class="hero">
+    <div class="kicker">OCI-compatible runtime · Rust · MIT</div>
+    <h1>Execution,<br>by design<span class="cell">.</span></h1>
+    <div class="tag">[■] — the cell runs inside the bracket.</div>
+    <p class="lede">Boxlet is a minimal Linux OCI-compatible container runtime and
+      embeddable Rust execution engine. One shared core drives the CLI and the
+      SDK — policy-first, auditable, and built for autonomous agents on
+      dedicated hosts.</p>
+    <div class="ctas">
+      <a class="btn primary" href="https://github.com/creova-gif/boxlet">$ cargo install → github</a>
+      <a class="btn ghost" href="https://github.com/creova-gif/boxlet/tree/main/docs/adr">Read the ADRs</a>
+    </div>
+    <pre class="term"><span class="p">$</span> boxlet run --policy fs-readonly ./bundle -- /bin/agent --task lint
+<span class="c"># namespaces pid,mnt,uts,ipc · all caps dropped · no_new_privs</span>
+<span class="ok">exit 0 · peak_rss 41 MiB · oom_killed=false · truncated=false</span>
+<span class="ok">audit: 14 events appended · chain verified ✓</span></pre>
+  </section>
+
+  <section class="grid">
+    <div class="cell"><div class="num">01</div><h3>Policy-first execution</h3>
+      <p>Every run declares its bounds up front — memory, CPU, seccomp, mounts, output caps. Requested policy and effective policy are both auditable.</p></div>
+    <div class="cell"><div class="num">02</div><h3>Zero C dependencies</h3>
+      <p>OCI seccomp profiles compile straight to cBPF in pure Rust — no libseccomp headers, clean static musl builds on x86_64 and aarch64.</p></div>
+    <div class="cell"><div class="num">03</div><h3>Bounded observability</h3>
+      <p>Structured ExecutionResult: bounded stdout/stderr, truncation flags, peak memory, cpu.stat, violation telemetry.</p></div>
+    <div class="cell"><div class="num">04</div><h3>Deterministic teardown</h3>
+      <p>Lingering grandchildren are killed via cgroup.kill after waitpid. Zero orphaned processes, zero leaked cgroups.</p></div>
+    <div class="cell"><div class="num">05</div><h3>Snapshots &amp; branches</h3>
+      <p>Filesystem snapshots, deterministic diffs, parallel branch evaluation, and promotion with recorded evidence.</p></div>
+    <div class="cell"><div class="num">06</div><h3>Tamper-evident audit</h3>
+      <p>Append-only event log with hash chaining — every execution leaves a verifiable trail.</p></div>
+  </section>
+
+  <div class="claims">
+    <span><b>✓</b> MIT license</span>
+    <span><b>✓</b> OCI Runtime Spec v1.0.2</span>
+    <span><b>✓</b> V1 requires root; rootless via user namespaces (ADR-009)</span>
+    <span><b>✓</b> Scoped for dedicated test/dev hosts — see THREAT_MODEL.md</span>
+  </div>
+
+  <footer>
+    <span>BOXLET [■] · Execution, by design. · MIT</span>
+    <span><a href="https://github.com/creova-gif/boxlet">github.com/creova-gif/boxlet</a></span>
+  </footer>
+
+</div>
+</body>
+</html>
