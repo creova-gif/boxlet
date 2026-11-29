@@ -71,3 +71,7 @@ All 18 checks must pass with zero leaked cgroups under `/sys/fs/cgroup/boxlet.sl
 ## 5. Pull Request Checklist
 
 Before opening a pull request, ensure every item in [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) is satisfied.
+
+## Code of Conduct
+
+This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
