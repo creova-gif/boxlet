@@ -6,14 +6,14 @@
   --color-seam: #D8D0C2;
   --color-slate: #6B6355;
   --color-ink: #1A1611;
-  --color-forge: #1A1611;
+  --color-forge: #14110E;
   --color-rust: #C24E1B;   /* accent on light surfaces */
   --color-ember: #EE7434;  /* accent on dark surfaces */
   --color-patina: #4E8A77; /* verified */
   --color-verified: #4E8A77;
-  --color-degraded: #B07A1E;
-  --color-violated: #B23A2A;
-  --color-observed: #4A6E8A;
+  --color-degraded: #C99012;
+  --color-violated: #B3402E;
+  --color-observed: #5A7A94;
   /* semantic */
   --color-background: var(--color-paper);
   --color-surface: var(--color-bone);
@@ -23,19 +23,34 @@
   --color-accent: var(--color-rust);
   --color-accent-on-dark: var(--color-ember);
   /* type */
-  --font-display: 'Space Grotesk', sans-serif;
-  --font-text: 'IBM Plex Sans', sans-serif;
-  --font-mono: 'IBM Plex Mono', monospace;
-  --text-label: 11px; --text-caption: 12.5px; --text-body: 15px;
-  --text-h3: 20px; --text-h2: 28px; --text-h1: 40px; --text-hero: 56px;
-  --tracking-kicker: 0.12em; --tracking-tight: -0.02em;
-  --leading-body: 1.5; --leading-heading: 1.15;
+  --font-display: "Space Grotesk", sans-serif;
+  --font-text: "IBM Plex Sans", sans-serif;
+  --font-mono: "IBM Plex Mono", monospace;
+  --text-label: 12px;
+  --text-body: 15px;
+  --text-heading: 21px;
+  --text-title: 32px;
+  --text-display: 48px;
+  --text-hero: 72px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --tracking-tight: -0.03em;
+  --tracking-kicker: 0.12em;
+  --leading-body: 24px;
+  --leading-heading: 28px;
+  --opacity-muted: 60%;
   /* space / shape */
   --spacing-1: 4px; --spacing-2: 8px; --spacing-3: 12px; --spacing-4: 16px;
   --spacing-6: 24px; --spacing-8: 32px; --spacing-12: 48px;
   --spacing-16: 64px; --spacing-24: 96px;
   --radius-none: 0; --radius-sm: 2px; --radius-md: 4px;
-  /* motion */
+  /* breakpoints */
+  --breakpoint-mobile: 390px;
+  --breakpoint-tablet: 768px;
+  --breakpoint-desktop: 1440px;
+  /* motion (07.2 Motion Spec) */
   --dur-instant: 80ms; --dur-fast: 160ms; --dur-base: 280ms;
   --dur-slow: 480ms; --dur-draw: 900ms;
   --ease-out: cubic-bezier(.16,1,.3,1);
