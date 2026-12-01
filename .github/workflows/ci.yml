@@ -31,11 +31,17 @@ jobs:
     needs: test
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
       - name: Check KVM availability
         id: kvm
         run: |
           if [ -w /dev/kvm ]; then echo "available=true" >> "$GITHUB_OUTPUT";
           else echo "available=false" >> "$GITHUB_OUTPUT"; fi
+      - name: Install guest image + archiving tools
+        if: steps.kvm.outputs.available == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq e2fsprogs busybox-static zstd
       - name: Download Firecracker binary
         if: steps.kvm.outputs.available == 'true'
         run: |
@@ -44,9 +50,34 @@ jobs:
           tar -xzf /tmp/fc.tgz -C /tmp
           sudo mv "/tmp/release-${FC_VER}-x86_64/firecracker-${FC_VER}-x86_64" /usr/local/bin/firecracker
           sudo chmod +x /usr/local/bin/firecracker
+      - name: Download guest kernel (Kata Containers vmlinux.container)
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          KATA_VER=4.4.0
+          curl -fsSL "https://github.com/kata-containers/kata-containers/releases/download/${KATA_VER}/kata-static-${KATA_VER}-amd64.tar.zst" -o /tmp/kata.tar.zst
+          KERNEL_MEMBER=$(tar --zstd -tf /tmp/kata.tar.zst | grep -m1 'vmlinux')
+          test -n "$KERNEL_MEMBER" || { echo "FAIL: no vmlinux in kata-static"; exit 1; }
+          tar --zstd -xf /tmp/kata.tar.zst -C /tmp "$KERNEL_MEMBER"
+          sudo mkdir -p /opt/boxlet
+          sudo cp "/tmp/$KERNEL_MEMBER" /opt/boxlet/vmlinux
+          ls -lh /opt/boxlet/vmlinux
+      - name: Build static musl guest agent
+        if: steps.kvm.outputs.available == 'true'
+        run: cargo build --release --bin boxlet-agent --target x86_64-unknown-linux-musl
+      - name: Load vhost_vsock host module
+        if: steps.kvm.outputs.available == 'true'
+        run: sudo modprobe vhost_vsock
       - name: Firecracker API smoke test
         if: steps.kvm.outputs.available == 'true'
         run: ./scripts/fc-api-smoke.sh /usr/local/bin/firecracker
+      - name: Firecracker end-to-end run() test
+        if: steps.kvm.outputs.available == 'true'
+        env:
+          BOXLET_FC_E2E: "1"
+          BOXLET_FC_BINARY: /usr/local/bin/firecracker
+          BOXLET_VMLINUX: /opt/boxlet/vmlinux
+          BOXLET_GUEST_AGENT: ${{ github.workspace }}/target/x86_64-unknown-linux-musl/release/boxlet-agent
+        run: cargo test --test fc_e2e -- --nocapture
       - name: Skip notice
         if: steps.kvm.outputs.available != 'true'
         run: echo "SKIP: /dev/kvm not writable on this runner; spike deferred to KVM-capable runner"

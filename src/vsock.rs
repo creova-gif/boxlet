@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::error::{BoxletError, Result};
-use crate::guestproto::{self, Message};
+use crate::guestproto::{self, Message, AGENT_PORT};
 
 /// `(stdout, stderr, exit_code, signal)` collected until the Exit frame.
 type ExecOutcome = (Vec<u8>, Vec<u8>, Option<i32>, Option<i32>);
@@ -24,11 +24,13 @@ pub struct VsockStream {
 }
 
 impl VsockStream {
-    /// Connects to the Firecracker vsock UDS at `uds_path`. The socket may
-    /// not exist until the guest has booted far enough — callers should
-    /// retry while the VM starts.
+    /// Connects to the guest agent at `AGENT_PORT` through the Firecracker
+    /// vsock UDS. Performs the FC host-initiated handshake: `CONNECT <port>`
+    /// then reads the `OK <port>` acknowledgement before any protocol frames
+    /// flow (firecracker docs/vsock.md). The UDS may not exist until the
+    /// guest has booted far enough — callers should retry while the VM starts.
     pub fn connect_unix(uds_path: &Path, timeout: Duration) -> Result<Self> {
-        let stream = UnixStream::connect(uds_path).map_err(|e| BoxletError::Runtime {
+        let mut stream = UnixStream::connect(uds_path).map_err(|e| BoxletError::Runtime {
             subsystem: "vsock",
             message: format!(
                 "cannot connect to guest-agent UDS '{}': {e}",
@@ -42,6 +44,63 @@ impl VsockStream {
                 subsystem: "vsock",
                 message: format!("guest-agent socket timeout setup failed: {e}"),
             })?;
+
+        stream
+            .write_all(format!("CONNECT {AGENT_PORT}\n").as_bytes())
+            .and_then(|_| stream.flush())
+            .map_err(|e| BoxletError::Runtime {
+                subsystem: "vsock",
+                message: format!("vsock CONNECT handshake write failed: {e}"),
+            })?;
+
+        // Read the "OK <port>\n" acknowledgement line.
+        let mut ack = Vec::with_capacity(32);
+        let mut byte = [0u8; 1];
+        loop {
+            match stream.read(&mut byte) {
+                Ok(0) => {
+                    return Err(BoxletError::Runtime {
+                        subsystem: "vsock",
+                        message: "vsock UDS closed during CONNECT handshake".into(),
+                    })
+                }
+                Ok(_) => {
+                    ack.push(byte[0]);
+                    if byte[0] == b'\n' {
+                        break;
+                    }
+                    if ack.len() > 64 {
+                        return Err(BoxletError::Runtime {
+                            subsystem: "vsock",
+                            message: "malformed vsock handshake acknowledgement".into(),
+                        });
+                    }
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    return Err(BoxletError::Runtime {
+                        subsystem: "vsock",
+                        message: "vsock CONNECT handshake timed out".into(),
+                    })
+                }
+                Err(e) => {
+                    return Err(BoxletError::Runtime {
+                        subsystem: "vsock",
+                        message: format!("vsock handshake read failed: {e}"),
+                    })
+                }
+            }
+        }
+        let ack = String::from_utf8_lossy(&ack);
+        if !ack.starts_with("OK ") {
+            return Err(BoxletError::Runtime {
+                subsystem: "vsock",
+                message: format!("vsock CONNECT rejected by Firecracker: {ack:?}"),
+            });
+        }
+
         Ok(Self {
             stream,
             rx: Vec::new(),
