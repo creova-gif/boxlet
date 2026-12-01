@@ -644,7 +644,10 @@ mod tests {
             .expect_err("microvm run must fail closed without a real VMM");
         assert!(matches!(
             run_err,
-            BoxletError::UnsupportedExecution { backend: "microvm", .. }
+            BoxletError::UnsupportedExecution {
+                backend: "microvm",
+                ..
+            }
         ));
         assert!(engine.list()?.iter().all(|c| c.id != "vm-run-1"));
 
