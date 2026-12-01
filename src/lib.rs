@@ -6,6 +6,8 @@ pub mod doctor;
 pub mod engine;
 pub mod error;
 pub mod eval;
+#[cfg(unix)]
+pub mod fc;
 pub mod image;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
@@ -20,6 +22,8 @@ pub use bench::{BenchmarkConfig, BenchmarkReport, LatencySummary};
 pub use doctor::{run_doctor, DoctorCheck, DoctorReport, DoctorStatus};
 pub use engine::{BranchBatchReport, BranchExecutionResult, BranchSpec, Engine, PruneReport};
 pub use eval::{CandidateVerdict, EvalReport, EvalRubric, EvalSpec};
+#[cfg(unix)]
+pub use fc::FirecrackerProcess;
 pub use image::{
     export_rootfs_tar, import_rootfs_tar, pack_oci_image_layout, unpack_oci_image_layout,
     OciImageLayoutReport, OciLayerDescriptor, RootfsArchiveReport,
