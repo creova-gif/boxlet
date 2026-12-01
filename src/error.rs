@@ -119,4 +119,14 @@ pub enum BoxletError {
         /// Feature name.
         feature: &'static str,
     },
+
+    /// Execution backend cannot run workloads on this host. Fail-closed:
+    /// backends must never fabricate a successful [`crate::ExecutionResult`].
+    #[error("execution backend '{backend}' cannot run workloads here: {reason}")]
+    UnsupportedExecution {
+        /// Backend name.
+        backend: &'static str,
+        /// Actionable reason and requirements.
+        reason: String,
+    },
 }

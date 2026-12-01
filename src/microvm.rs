@@ -9,7 +9,6 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::Instant;
 
 use oci_spec::runtime::Spec;
 use serde::{Deserialize, Serialize};
@@ -17,10 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{BoxletError, Result};
 use crate::oci::state::{ContainerState, ContainerStatus, StateStore};
 use crate::oci::validate_container_id;
-use crate::policy::{
-    BoundedBuffer, CleanupStatus, ExecutionPolicy, ExecutionResult, PolicyViolations,
-    ResolvedRunSpec, ResourceUsage,
-};
+use crate::policy::{ExecutionPolicy, ExecutionResult, ResolvedRunSpec};
 use crate::traits::RuntimeBackend;
 
 /// Minimum allowed guest RAM allocation in MiB for microVM sandboxes.
@@ -492,92 +488,25 @@ impl RuntimeBackend for MicroVmBackend {
         self.state_store.list()
     }
 
-    fn run(&self, id: &str, bundle: &Path, resolved: &ResolvedRunSpec) -> Result<ExecutionResult> {
+    fn run(
+        &self,
+        id: &str,
+        _bundle: &Path,
+        _resolved: &ResolvedRunSpec,
+    ) -> Result<ExecutionResult> {
         validate_container_id(id)?;
         self.vm_config.validate()?;
-        let started = Instant::now();
 
-        let derived_cpus = resolved.resources.cpu_quota_usec.map(|quota| {
-            let period = resolved.resources.cpu_period_usec.max(1);
-            (quota as f64) / (period as f64)
-        });
-        let derived_policy = ExecutionPolicy {
-            memory_bytes: resolved.resources.memory_bytes,
-            cpus: derived_cpus,
-            pids_limit: resolved.resources.pids_limit,
-            io_max: if resolved.resources.io_max.is_empty() {
-                None
-            } else {
-                Some(resolved.resources.io_max.clone())
-            },
-            network: Some(resolved.network),
-            no_new_privs: Some(resolved.no_new_privs),
-            capabilities: resolved.capabilities.clone(),
-            seccomp: Some(resolved.seccomp.clone()),
-            timeout: resolved.timeout,
-            max_output_bytes: Some(resolved.max_output_bytes),
-            max_concurrency: None,
-            nofile_limit: resolved.nofile_limit,
-            bind_mounts: if resolved.bind_mounts.is_empty() {
-                None
-            } else {
-                Some(resolved.bind_mounts.clone())
-            },
-            tmpfs_mounts: if resolved.tmpfs_mounts.is_empty() {
-                None
-            } else {
-                Some(resolved.tmpfs_mounts.clone())
-            },
-            args_override: None,
-            env_overrides: None,
-            cwd_override: None,
-        };
-
-        self.create(id, bundle, &resolved.oci_spec)?;
-        let spec_bytes =
-            match self.write_vm_spec_json(id, bundle, &resolved.oci_spec, Some(&derived_policy)) {
-                Ok(bytes) => bytes,
-                Err(err) => {
-                    let _ = self.state_store.delete(id, true);
-                    return Err(err);
-                }
-            };
-
-        if let Err(err) = self.start(id) {
-            let _ = self.state_store.delete(id, true);
-            return Err(err);
-        }
-        if let Err(err) = self.kill(id, 15) {
-            let _ = self.state_store.delete(id, true);
-            return Err(err);
-        }
-
-        let cleanup = match self.delete(id, true) {
-            Ok(()) => CleanupStatus::Clean,
-            Err(err) => CleanupStatus::Partial {
-                warnings: vec![err.to_string()],
-            },
-        };
-
-        let mut stdout_buf = BoundedBuffer::new(resolved.max_output_bytes);
-        stdout_buf.push(&spec_bytes);
-        let (stdout, stdout_truncated) = stdout_buf.into_parts();
-
-        Ok(ExecutionResult {
-            container_id: id.to_string(),
-            exit_code: Some(0),
-            stdout,
-            stderr: Vec::new(),
-            stdout_truncated,
-            stderr_truncated: false,
-            usage: ResourceUsage {
-                duration: started.elapsed(),
-                memory_peak_bytes: resolved.resources.memory_bytes,
-                cpu_usage_usec: None,
-                psi: None,
-            },
-            violations: PolicyViolations::default(),
-            cleanup,
+        // ADR-014 honest-execution invariant: until a real VMM launch exists
+        // and guest output is independently observed by the host, this fails
+        // closed. Never fabricate exit codes, stdout, or observed usage.
+        Err(BoxletError::UnsupportedExecution {
+            backend: "microvm",
+            reason: format!(
+                "VMM '{}' execution is not implemented yet; requires a real \
+                 Firecracker launch with /dev/kvm on Linux x86_64 (ADR-014)",
+                self.vm_config.driver
+            ),
         })
     }
 }
@@ -703,19 +632,21 @@ mod tests {
         engine.delete("vm-box-1", false)?;
         assert!(engine.list()?.is_empty());
 
-        // End-to-end Engine::run on MicroVmBackend
+        // Engine::run on MicroVmBackend fails closed until a real VMM
+        // launch exists (ADR-014 honest-execution invariant).
         let run_policy = ExecutionPolicy {
             cpus: Some(2.0),
             memory_bytes: Some(64 * 1024 * 1024),
             ..ExecutionPolicy::default()
         };
-        let run_res = engine.run("vm-run-1", &bundle_dir, &run_policy)?;
-        assert_eq!(run_res.exit_code, Some(0));
-        assert_eq!(run_res.cleanup, CleanupStatus::Clean);
-        let parsed_spec: FirecrackerVmSpec = serde_json::from_slice(&run_res.stdout)?;
-        assert_eq!(parsed_spec.sandbox_id, "vm-run-1");
-        assert_eq!(parsed_spec.vcpu_count, 2);
-        assert_eq!(parsed_spec.mem_size_mib, 64);
+        let run_err = engine
+            .run("vm-run-1", &bundle_dir, &run_policy)
+            .expect_err("microvm run must fail closed without a real VMM");
+        assert!(matches!(
+            run_err,
+            BoxletError::UnsupportedExecution { backend: "microvm", .. }
+        ));
+        assert!(engine.list()?.iter().all(|c| c.id != "vm-run-1"));
 
         Ok(())
     }
