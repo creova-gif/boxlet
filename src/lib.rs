@@ -8,6 +8,7 @@ pub mod error;
 pub mod eval;
 #[cfg(unix)]
 pub mod fc;
+pub mod guestproto;
 pub mod image;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
@@ -16,6 +17,8 @@ pub mod oci;
 pub mod policy;
 pub mod snapshot;
 pub mod traits;
+#[cfg(target_os = "linux")]
+pub mod vsock;
 
 pub use audit::{AuditEvent, AuditRecord, AuditSummary, JsonlAuditLogger};
 pub use bench::{BenchmarkConfig, BenchmarkReport, LatencySummary};
@@ -38,6 +41,8 @@ pub use policy::{
     build_default_seccomp_profile, load_seccomp_profile, BindMountSpec, IoMaxRule, PsiMetrics,
     TmpfsMountSpec,
 };
+#[cfg(target_os = "linux")]
+pub use vsock::VsockStream;
 
 /// Executes the internal self-re-exec container init stage (`boxlet __init <config>`).
 #[cfg(target_os = "linux")]
