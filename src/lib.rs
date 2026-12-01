@@ -15,6 +15,7 @@ pub(crate) mod linux;
 pub mod microvm;
 pub mod oci;
 pub mod policy;
+pub mod rootfsimg;
 pub mod snapshot;
 pub mod traits;
 #[cfg(target_os = "linux")]
@@ -41,6 +42,7 @@ pub use policy::{
     build_default_seccomp_profile, load_seccomp_profile, BindMountSpec, IoMaxRule, PsiMetrics,
     TmpfsMountSpec,
 };
+pub use rootfsimg::{build_ext4_image, inject_guest_agent, prepare_guest_rootfs};
 #[cfg(target_os = "linux")]
 pub use vsock::VsockStream;
 
