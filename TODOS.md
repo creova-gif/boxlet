@@ -1,0 +1,26 @@
+# TODOS
+
+Deferred work captured during `/plan-ceo-review` of the boxlet v11 design
+(`docs/designs/boxlet-v11-platform.md`, 2026-12-01).
+
+## Deferred from v11 scope
+
+- **CRIU-on-namespaces checkpoint spike (E6).** Timeboxed experiment for
+  `LinuxBackend` process-state checkpoint alongside Firecracker VM snapshots.
+  Landscape assessment: CRIU breaks on live TCP/mTLS/credentials; VM path is
+  primary. Value: covers non-VMM hosts if it works.
+- **Metered billing / usage-based pricing export.** v11 ships resource-envelope
+  caps + `boxlet cost` usage-accounting events (CPU-seconds, memory peak,
+  io bytes, wall time). True metered billing needs a pricing/rating layer —
+  SmallCloud's concern, not boxlet's.
+- **Public SDK/CLI polish.** v11 optimizes for Keelway + SmallCloud integration
+  depth; a public SDK is layered on after contracts stabilize.
+- **Agent OS north-star items.** Session persistence beyond the minimal
+  run-chain primitive, agent-to-agent messaging, tool marketplace — documented
+  direction, explicitly out of v11 scope.
+- **Snapshot store retention/GC policy.** Firecracker snapshots are multi-GB
+  memory+state images; v11 ships create/fork/restore but no lifecycle
+  management. Without retention rules, SmallCloud/Keelway hosts fill disks.
+  Needs: TTL/max-count per session or snapshot class, refcounting for forks
+  (a fork shares parent state until written), `boxlet snapshot gc`, and
+  metrics on store size. Surfaced by /plan-ceo-review Section 7.
