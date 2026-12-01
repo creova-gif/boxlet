@@ -121,7 +121,7 @@ pub enum BoxletError {
     },
 
     /// Execution backend cannot run workloads on this host. Fail-closed:
-    /// backends must never fabricate a successful [`crate::ExecutionResult`].
+    /// backends must never fabricate a successful [`crate::policy::ExecutionResult`].
     #[error("execution backend '{backend}' cannot run workloads here: {reason}")]
     UnsupportedExecution {
         /// Backend name.
