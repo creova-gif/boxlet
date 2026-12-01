@@ -39,8 +39,8 @@ pub use linux::LinuxBackend;
 pub use microvm::{FirecrackerVmSpec, LibkrunVmSpec, MicroVmBackend, MicroVmConfig, VmmDriver};
 pub use oci::BundleBuilder;
 pub use policy::{
-    build_default_seccomp_profile, load_seccomp_profile, BindMountSpec, IoMaxRule, PsiMetrics,
-    TmpfsMountSpec,
+    build_default_seccomp_profile, load_seccomp_profile, BindMountSpec, ContainerStats, IoMaxRule,
+    PolicyPreset, PsiMetrics, TmpfsMountSpec,
 };
 pub use rootfsimg::{build_ext4_image, inject_guest_agent, prepare_guest_rootfs};
 #[cfg(target_os = "linux")]
