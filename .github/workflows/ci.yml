@@ -80,4 +80,4 @@ jobs:
         run: cargo test --test fc_e2e -- --nocapture
       - name: Skip notice
         if: steps.kvm.outputs.available != 'true'
-        run: echo "SKIP: /dev/kvm not writable on this runner; spike deferred to KVM-capable runner"
+        run: 'echo "SKIP: /dev/kvm not writable on this runner; spike deferred to KVM-capable runner"'
