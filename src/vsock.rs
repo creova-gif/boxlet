@@ -1,98 +1,61 @@
-//! Host-side vsock client for the guest agent (ADR-014, Linux only).
+//! Host-side guest-agent stream client (ADR-014, Linux only).
 //!
-//! AF_VSOCK is not wrapped by `nix`, so this uses raw `libc` socket calls —
-//! consistent with the crate's existing direct-libc usage.
+//! Firecracker exposes the emulated vsock device to the host as a Unix
+//! domain socket (`vsock.uds_path` in the API config). The host connects to
+//! that socket and speaks `boxlet-guest/v1` framing directly to the
+//! in-guest agent — no AF_VSOCK needed on the host side.
 
 use std::io::{Read, Write};
-use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::Duration;
 
 use crate::error::{BoxletError, Result};
 use crate::guestproto::{self, Message};
 
-/// AF_VSOCK address family (Linux UAPI).
-const AF_VSOCK: i32 = 40;
-/// SOCK_STREAM for vsock.
-const SOCK_STREAM: i32 = 1;
+/// `(stdout, stderr, exit_code, signal)` collected until the Exit frame.
+type ExecOutcome = (Vec<u8>, Vec<u8>, Option<i32>, Option<i32>);
 
-#[repr(C)]
-struct SockaddrVm {
-    svm_family: u16,
-    reserved1: u16,
-    svm_port: u32,
-    svm_cid: u32,
-    flags: u8,
-    zero: [u8; 3],
-}
-
-/// Connected vsock stream to the guest agent.
+/// Connected stream to the in-guest agent via the Firecracker vsock UDS.
 pub struct VsockStream {
-    fd: RawFd,
+    stream: UnixStream,
     /// Receive buffer for partial frames.
     rx: Vec<u8>,
 }
 
 impl VsockStream {
-    /// Connects to `cid:port` in the guest. Fails closed with
-    /// [`BoxletError::Runtime`] on any socket error.
-    pub fn connect(cid: u32, port: u32, timeout: Duration) -> Result<Self> {
-        // Safety: socket(2) with constant args; fd checked below.
-        let fd = unsafe { libc::socket(AF_VSOCK, SOCK_STREAM, 0) };
-        if fd < 0 {
-            return Err(BoxletError::Runtime {
+    /// Connects to the Firecracker vsock UDS at `uds_path`. The socket may
+    /// not exist until the guest has booted far enough — callers should
+    /// retry while the VM starts.
+    pub fn connect_unix(uds_path: &Path, timeout: Duration) -> Result<Self> {
+        let stream = UnixStream::connect(uds_path).map_err(|e| BoxletError::Runtime {
+            subsystem: "vsock",
+            message: format!(
+                "cannot connect to guest-agent UDS '{}': {e}",
+                uds_path.display()
+            ),
+        })?;
+        stream
+            .set_read_timeout(Some(timeout))
+            .and_then(|_| stream.set_write_timeout(Some(timeout)))
+            .map_err(|e| BoxletError::Runtime {
                 subsystem: "vsock",
-                message: format!(
-                    "socket(AF_VSOCK) failed: {}",
-                    std::io::Error::last_os_error()
-                ),
-            });
-        }
+                message: format!("guest-agent socket timeout setup failed: {e}"),
+            })?;
+        Ok(Self {
+            stream,
+            rx: Vec::new(),
+        })
+    }
 
-        let addr = SockaddrVm {
-            svm_family: AF_VSOCK as u16,
-            reserved1: 0,
-            svm_port: port.to_be(),
-            svm_cid: cid.to_be(),
-            flags: 0,
-            zero: [0; 3],
-        };
-        // Safety: addr is a valid sockaddr_vm; len matches struct size.
-        let rc = unsafe {
-            libc::connect(
-                fd,
-                &addr as *const SockaddrVm as *const libc::sockaddr,
-                std::mem::size_of::<SockaddrVm>() as libc::socklen_t,
-            )
-        };
-        if rc != 0 {
-            // Safety: fd is ours and valid.
-            unsafe { libc::close(fd) };
-            return Err(BoxletError::Runtime {
+    /// Updates the per-read timeout (e.g. remaining exec budget).
+    pub fn set_recv_timeout(&self, timeout: Duration) -> Result<()> {
+        self.stream
+            .set_read_timeout(Some(timeout))
+            .map_err(|e| BoxletError::Runtime {
                 subsystem: "vsock",
-                message: format!(
-                    "connect to guest cid {cid} port {port} failed: {}",
-                    std::io::Error::last_os_error()
-                ),
-            });
-        }
-
-        // Best-effort receive timeout so reads can't hang forever.
-        let tv = libc::timeval {
-            tv_sec: timeout.as_secs() as libc::time_t,
-            tv_usec: timeout.subsec_micros() as libc::suseconds_t,
-        };
-        // Safety: fd valid; timeval layout matches.
-        unsafe {
-            libc::setsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_RCVTIMEO,
-                &tv as *const libc::timeval as *const libc::c_void,
-                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-            );
-        }
-
-        Ok(Self { fd, rx: Vec::new() })
+                message: format!("set read timeout failed: {e}"),
+            })
     }
 
     /// Sends one protocol frame.
@@ -101,13 +64,12 @@ impl VsockStream {
             subsystem: "guestproto",
             message: e,
         })?;
-        // Safety: fd valid; write_all on the raw fd via File semantics.
-        let mut file = unsafe { std::fs::File::from_raw_fd(libc::dup(self.fd)) };
-        file.write_all(&frame).map_err(|e| BoxletError::Runtime {
-            subsystem: "vsock",
-            message: format!("vsock write failed: {e}"),
-        })?;
-        Ok(())
+        self.stream
+            .write_all(&frame)
+            .map_err(|e| BoxletError::Runtime {
+                subsystem: "vsock",
+                message: format!("guest-agent write failed: {e}"),
+            })
     }
 
     /// Receives the next protocol frame, buffering partial reads.
@@ -123,22 +85,30 @@ impl VsockStream {
                 self.rx.drain(..consumed);
                 return Ok(msg);
             }
-            // Safety: fd valid; read into stack buffer.
-            let n =
-                unsafe { libc::read(self.fd, tmp.as_mut_ptr() as *mut libc::c_void, tmp.len()) };
-            if n == 0 {
-                return Err(BoxletError::Runtime {
-                    subsystem: "vsock",
-                    message: "guest agent closed the connection".into(),
-                });
+            match self.stream.read(&mut tmp) {
+                Ok(0) => {
+                    return Err(BoxletError::Runtime {
+                        subsystem: "vsock",
+                        message: "guest agent closed the connection".into(),
+                    })
+                }
+                Ok(n) => self.rx.extend_from_slice(&tmp[..n]),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    return Err(BoxletError::Runtime {
+                        subsystem: "vsock",
+                        message: "guest-agent read timed out".into(),
+                    })
+                }
+                Err(e) => {
+                    return Err(BoxletError::Runtime {
+                        subsystem: "vsock",
+                        message: format!("guest-agent read failed: {e}"),
+                    })
+                }
             }
-            if n < 0 {
-                return Err(BoxletError::Runtime {
-                    subsystem: "vsock",
-                    message: format!("vsock read failed: {}", std::io::Error::last_os_error()),
-                });
-            }
-            self.rx.extend_from_slice(&tmp[..n as usize]);
         }
     }
 
@@ -149,7 +119,7 @@ impl VsockStream {
         argv: &[String],
         env: &[String],
         cwd: &str,
-    ) -> Result<(Vec<u8>, Vec<u8>, Option<i32>, Option<i32>)> {
+    ) -> Result<ExecOutcome> {
         self.send(&Message::Exec {
             id,
             argv: argv.to_vec(),
@@ -158,7 +128,6 @@ impl VsockStream {
         })?;
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        let mut exit = (None, None);
         loop {
             match self.recv()? {
                 Message::Output {
@@ -177,8 +146,7 @@ impl VsockStream {
                     exit_code,
                     signal,
                 } if mid == id => {
-                    exit = (exit_code, signal);
-                    break;
+                    return Ok((stdout, stderr, exit_code, signal));
                 }
                 Message::Error { message } => {
                     return Err(BoxletError::Runtime {
@@ -189,14 +157,6 @@ impl VsockStream {
                 _ => {}
             }
         }
-        Ok((stdout, stderr, exit.0, exit.1))
-    }
-}
-
-impl Drop for VsockStream {
-    fn drop(&mut self) {
-        // Safety: fd is ours.
-        unsafe { libc::close(self.fd) };
     }
 }
 
@@ -205,10 +165,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn connect_fails_closed_without_vsock() {
-        // CID 2 (host) is reserved; on non-Linux or vsock-less kernels
-        // this must error, never panic or hang.
-        let err = VsockStream::connect(2, 1, Duration::from_millis(200));
+    fn connect_unix_fails_closed_on_missing_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = VsockStream::connect_unix(
+            &dir.path().join("nonexistent.sock"),
+            Duration::from_millis(100),
+        );
         assert!(err.is_err());
     }
 }

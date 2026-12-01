@@ -12,12 +12,26 @@ use std::str::FromStr;
 
 use oci_spec::runtime::Spec;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
+use serde_json::json;
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 
 use crate::error::{BoxletError, Result};
+#[cfg(target_os = "linux")]
+use crate::fc::FirecrackerProcess;
+#[cfg(target_os = "linux")]
+use crate::guestproto::Message;
 use crate::oci::state::{ContainerState, ContainerStatus, StateStore};
 use crate::oci::validate_container_id;
+#[cfg(target_os = "linux")]
+use crate::policy::{BoundedBuffer, CleanupStatus, PolicyViolations, ResourceUsage};
 use crate::policy::{ExecutionPolicy, ExecutionResult, ResolvedRunSpec};
+#[cfg(target_os = "linux")]
+use crate::rootfsimg::prepare_guest_rootfs;
 use crate::traits::RuntimeBackend;
+#[cfg(target_os = "linux")]
+use crate::vsock::VsockStream;
 
 /// Minimum allowed guest RAM allocation in MiB for microVM sandboxes.
 const MIN_MEM_SIZE_MIB: u64 = 16;
@@ -488,27 +502,301 @@ impl RuntimeBackend for MicroVmBackend {
         self.state_store.list()
     }
 
-    fn run(
-        &self,
-        id: &str,
-        _bundle: &Path,
-        _resolved: &ResolvedRunSpec,
-    ) -> Result<ExecutionResult> {
+    fn run(&self, id: &str, bundle: &Path, resolved: &ResolvedRunSpec) -> Result<ExecutionResult> {
         validate_container_id(id)?;
         self.vm_config.validate()?;
 
-        // ADR-014 honest-execution invariant: until a real VMM launch exists
-        // and guest output is independently observed by the host, this fails
-        // closed. Never fabricate exit codes, stdout, or observed usage.
-        Err(BoxletError::UnsupportedExecution {
-            backend: "microvm",
-            reason: format!(
-                "VMM '{}' execution is not implemented yet; requires a real \
-                 Firecracker launch with /dev/kvm on Linux x86_64 (ADR-014)",
-                self.vm_config.driver
-            ),
+        #[cfg(target_os = "linux")]
+        {
+            self.run_firecracker(id, bundle, resolved)
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            // ADR-014 honest-execution invariant: never fabricate exit codes,
+            // stdout, or observed usage on platforms without a VMM path.
+            let _ = (bundle, resolved);
+            Err(BoxletError::UnsupportedExecution {
+                backend: "microvm",
+                reason: format!(
+                    "VMM '{}' execution requires Linux x86_64 with /dev/kvm \
+                     (ADR-014); this host is {}",
+                    self.vm_config.driver,
+                    std::env::consts::OS
+                ),
+            })
+        }
+    }
+}
+
+/// `(stdout, stderr, exit_code, signal)` collected from the guest agent.
+#[cfg(target_os = "linux")]
+type GuestExecOutcome = (Vec<u8>, Vec<u8>, Option<i32>, Option<i32>);
+
+/// Linux-only real execution path (ADR-014): build an ext4 guest rootfs with
+/// the injected agent, cold-boot a Firecracker VM via its REST API, and run
+/// the workload through the `boxlet-guest/v1` vsock protocol.
+#[cfg(target_os = "linux")]
+impl MicroVmBackend {
+    fn run_firecracker(
+        &self,
+        id: &str,
+        bundle: &Path,
+        resolved: &ResolvedRunSpec,
+    ) -> Result<ExecutionResult> {
+        let started = Instant::now();
+        let rootfs_src = bundle.join("rootfs");
+        if !rootfs_src.is_dir() {
+            return Err(BoxletError::Runtime {
+                subsystem: "microvm",
+                message: format!("bundle '{}' has no rootfs directory", bundle.display()),
+            });
+        }
+
+        // Mirror the policy derivation used for spec synthesis so vCPU/RAM
+        // defaults stay consistent with the OCI spec.
+        let derived_cpus = resolved.resources.cpu_quota_usec.map(|quota| {
+            let period = resolved.resources.cpu_period_usec.max(1);
+            (quota as f64) / (period as f64)
+        });
+        let derived_policy = ExecutionPolicy {
+            memory_bytes: resolved.resources.memory_bytes,
+            cpus: derived_cpus,
+            pids_limit: resolved.resources.pids_limit,
+            io_max: if resolved.resources.io_max.is_empty() {
+                None
+            } else {
+                Some(resolved.resources.io_max.clone())
+            },
+            network: Some(resolved.network),
+            no_new_privs: Some(resolved.no_new_privs),
+            capabilities: resolved.capabilities.clone(),
+            seccomp: Some(resolved.seccomp.clone()),
+            timeout: resolved.timeout,
+            max_output_bytes: Some(resolved.max_output_bytes),
+            max_concurrency: None,
+            nofile_limit: resolved.nofile_limit,
+            bind_mounts: if resolved.bind_mounts.is_empty() {
+                None
+            } else {
+                Some(resolved.bind_mounts.clone())
+            },
+            tmpfs_mounts: if resolved.tmpfs_mounts.is_empty() {
+                None
+            } else {
+                Some(resolved.tmpfs_mounts.clone())
+            },
+            args_override: None,
+            env_overrides: None,
+            cwd_override: None,
+        };
+
+        let fc_spec = self.vm_config.build_firecracker_spec(
+            id,
+            bundle,
+            &resolved.oci_spec,
+            Some(&derived_policy),
+        )?;
+
+        if !fc_spec.kernel_image_path.is_file() {
+            return Err(BoxletError::UnsupportedExecution {
+                backend: "microvm",
+                reason: format!(
+                    "kernel image '{}' not found; cold boot requires a \
+                     Firecracker-compatible vmlinux at \
+                     MicroVmConfig::kernel_image_path (ADR-014)",
+                    fc_spec.kernel_image_path.display()
+                ),
+            });
+        }
+
+        let work = self.state_store.container_dir(id)?;
+        let vm_dir = work.join("vm");
+        fs::create_dir_all(&vm_dir).map_err(|source| BoxletError::StateStore {
+            path: vm_dir.clone(),
+            source,
+        })?;
+
+        let agent_bin = resolve_guest_agent_binary()?;
+        let image_mib = estimate_rootfs_size_mib(&rootfs_src)?;
+        let image_path = prepare_guest_rootfs(&rootfs_src, &agent_bin, &vm_dir, image_mib)?;
+
+        let api_sock = vm_dir.join("api.sock");
+        let uds_path = vm_dir.join("vsock.sock");
+        let fc_bin =
+            std::env::var("BOXLET_FC_BINARY").unwrap_or_else(|_| "firecracker".to_string());
+        let proc = FirecrackerProcess::spawn(Path::new(&fc_bin), &api_sock, None)?;
+
+        let outcome = (|| -> Result<GuestExecOutcome> {
+            proc.put(
+                "/drives/rootfs",
+                &json!({
+                    "drive_id": "rootfs",
+                    "path_on_host": image_path.display().to_string(),
+                    "is_root_device": true,
+                    "is_read_only": false,
+                }),
+            )?;
+            let mut boot_source = json!({
+                "kernel_image_path": fc_spec.kernel_image_path.display().to_string(),
+                "boot_args": fc_spec.boot_args,
+            });
+            if let Some(initrd) = &fc_spec.initrd_path {
+                boot_source["initrd_path"] = json!(initrd.display().to_string());
+            }
+            proc.put("/boot-source", &boot_source)?;
+            proc.put(
+                "/machine-config",
+                &json!({
+                    "vcpu_count": fc_spec.vcpu_count,
+                    "mem_size_mib": fc_spec.mem_size_mib,
+                }),
+            )?;
+            proc.put(
+                "/vsock",
+                &json!({
+                    "guest_cid": fc_spec.vsock_cid,
+                    "uds_path": uds_path.display().to_string(),
+                }),
+            )?;
+            proc.put("/actions", &json!({"action_type": "InstanceStart"}))?;
+
+            // Wait for the guest agent: the UDS appears once the kernel has
+            // booted and the agent bound vsock :1024.
+            let exec_budget = resolved.timeout.unwrap_or(Duration::from_secs(300));
+            let agent_deadline = Instant::now() + exec_budget.min(Duration::from_secs(120));
+            let mut stream = loop {
+                if Instant::now() >= agent_deadline {
+                    return Err(BoxletError::Runtime {
+                        subsystem: "microvm",
+                        message: format!(
+                            "timed out waiting for guest agent on '{}'",
+                            uds_path.display()
+                        ),
+                    });
+                }
+                match VsockStream::connect_unix(&uds_path, Duration::from_secs(2)) {
+                    Ok(mut s) => match s.recv() {
+                        Ok(Message::Hello { .. }) => break s,
+                        _ => std::thread::sleep(Duration::from_millis(200)),
+                    },
+                    Err(_) => std::thread::sleep(Duration::from_millis(200)),
+                }
+            };
+
+            if fc_spec.guest_argv.is_empty() {
+                return Err(BoxletError::Runtime {
+                    subsystem: "microvm",
+                    message: "OCI spec has no process args to execute".into(),
+                });
+            }
+            stream.set_recv_timeout(exec_budget)?;
+            stream.exec(
+                1,
+                &fc_spec.guest_argv,
+                &fc_spec.guest_env,
+                &fc_spec.guest_cwd,
+            )
+        })();
+
+        let stop_result = proc.stop();
+        let _ = fs::remove_dir_all(&vm_dir);
+
+        let (stdout_raw, stderr_raw, exit_code, signal) = outcome?;
+
+        let mut out_buf = BoundedBuffer::new(resolved.max_output_bytes);
+        out_buf.push(&stdout_raw);
+        let mut err_buf = BoundedBuffer::new(resolved.max_output_bytes);
+        err_buf.push(&stderr_raw);
+        let (stdout, stdout_truncated) = out_buf.into_parts();
+        let (stderr, stderr_truncated) = err_buf.into_parts();
+
+        let violations = PolicyViolations {
+            termination_signal: signal,
+            ..Default::default()
+        };
+
+        Ok(ExecutionResult {
+            container_id: id.to_string(),
+            exit_code,
+            stdout,
+            stderr,
+            stdout_truncated,
+            stderr_truncated,
+            usage: ResourceUsage {
+                duration: started.elapsed(),
+                // Firecracker guest memory/CPU are not exposed via cgroup v2;
+                // report honestly rather than fabricate (ADR-014).
+                memory_peak_bytes: None,
+                cpu_usage_usec: None,
+                psi: None,
+            },
+            violations,
+            cleanup: match &stop_result {
+                Ok(()) => CleanupStatus::Clean,
+                Err(e) => CleanupStatus::Partial {
+                    warnings: vec![e.to_string()],
+                },
+            },
         })
     }
+}
+
+/// Locates the static `boxlet-agent` binary for injection into the guest
+/// rootfs: `BOXLET_GUEST_AGENT` env override, then next to the `boxlet`
+/// executable (CI builds `x86_64-unknown-linux-musl`), then PATH lookup is
+/// intentionally absent — the guest needs a known-static binary.
+#[cfg(target_os = "linux")]
+fn resolve_guest_agent_binary() -> Result<PathBuf> {
+    if let Ok(p) = std::env::var("BOXLET_GUEST_AGENT") {
+        let path = PathBuf::from(p);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(BoxletError::UnsupportedExecution {
+            backend: "microvm",
+            reason: format!("BOXLET_GUEST_AGENT '{}' is not a file", path.display()),
+        });
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("boxlet-agent");
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(BoxletError::UnsupportedExecution {
+        backend: "microvm",
+        reason: "boxlet-agent binary not found; set BOXLET_GUEST_AGENT to a \
+                 static x86_64-unknown-linux-musl build (ADR-014)"
+            .into(),
+    })
+}
+
+/// Estimates ext4 image size from the rootfs tree: 1.5x content, clamped to
+/// [64, 8192] MiB so tiny test bundles still boot and huge ones don't exhaust
+/// host disk silently.
+#[cfg(target_os = "linux")]
+fn estimate_rootfs_size_mib(rootfs: &Path) -> Result<u64> {
+    fn walk(dir: &Path, total: &mut u64) -> std::io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                walk(&entry.path(), total)?;
+            } else {
+                *total += meta.len();
+            }
+        }
+        Ok(())
+    }
+    let mut bytes = 0u64;
+    walk(rootfs, &mut bytes).map_err(|source| BoxletError::Runtime {
+        subsystem: "microvm",
+        message: format!("failed to size rootfs '{}': {source}", rootfs.display()),
+    })?;
+    Ok((bytes * 3 / 2 / BYTES_PER_MIB).clamp(64, 8192))
 }
 
 #[cfg(test)]
