@@ -29,6 +29,7 @@ impl BoxletError {
                 "backend_unavailable"
             }
             Self::Registry { .. } => "registry_error",
+            Self::Receipt { .. } => "receipt_error",
         }
     }
 }
@@ -159,6 +160,13 @@ pub enum BoxletError {
         /// Backend name.
         backend: &'static str,
         /// Actionable reason and requirements.
+        reason: String,
+    },
+
+    /// Receipt/attestation failure (ADR-017): missing key, bad signature input, etc.
+    #[error("receipt error: {reason}")]
+    Receipt {
+        /// Human-readable reason.
         reason: String,
     },
 }

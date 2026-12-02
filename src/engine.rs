@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use oci_spec::runtime::Spec;
 use serde::{Deserialize, Serialize};
 
-use crate::audit::{AuditEvent, JsonlAuditLogger};
+use crate::audit::{AuditEvent, AuditRecord, JsonlAuditLogger};
 use crate::error::{BoxletError, Result};
 use crate::eval::{
     evaluate_candidate, select_winning_verdict, CandidateVerdict, EvalReport, EvalSpec,
@@ -183,6 +183,7 @@ struct PreparedBranch {
 pub struct Engine<B: RuntimeBackend> {
     backend: B,
     audit_logger: Option<JsonlAuditLogger>,
+    receipt_dir: Option<PathBuf>,
 }
 
 impl<B: RuntimeBackend> Engine<B> {
@@ -191,6 +192,7 @@ impl<B: RuntimeBackend> Engine<B> {
         Self {
             backend,
             audit_logger: None,
+            receipt_dir: None,
         }
     }
 
@@ -203,6 +205,12 @@ impl<B: RuntimeBackend> Engine<B> {
     /// Attaches an optional append-only [`JsonlAuditLogger`] to this [`Engine`].
     pub fn with_optional_audit_logger(mut self, logger: Option<JsonlAuditLogger>) -> Self {
         self.audit_logger = logger;
+        self
+    }
+
+    /// Enables unsigned `boxlet-receipt/v1` emission into `dir` at run completion (ADR-017).
+    pub fn with_receipt_dir(mut self, dir: PathBuf) -> Self {
+        self.receipt_dir = Some(dir);
         self
     }
 
@@ -331,13 +339,26 @@ impl<B: RuntimeBackend> Engine<B> {
         bundle: &Path,
         policy: &ExecutionPolicy,
     ) -> Result<ExecutionResult> {
+        self.run_with_receipt(id, bundle, policy)
+            .map(|(result, _receipt)| result)
+    }
+
+    /// Like [`Engine::run`], but also returns the unsigned `boxlet-receipt/v1`
+    /// provenance document when a receipt directory is configured (ADR-017).
+    pub fn run_with_receipt(
+        &self,
+        id: &str,
+        bundle: &Path,
+        policy: &ExecutionPolicy,
+    ) -> Result<(ExecutionResult, Option<crate::receipt::Receipt>)> {
         validate_container_id(id)?;
         self.preflight_audit()?;
         let base_spec = load_bundle_spec(bundle)?;
         let resolved = merge_policy_with_spec(&base_spec, policy)?;
         let result = self.backend.run(id, bundle, &resolved)?;
+        let mut audit_record = None;
         if let Some(ref logger) = self.audit_logger {
-            logger.record(AuditEvent::ContainerRunCompleted {
+            audit_record = Some(logger.record(AuditEvent::ContainerRunCompleted {
                 container_id: result.container_id.clone(),
                 exit_code: result.exit_code,
                 duration_ms: u64::try_from(result.usage.duration.as_millis()).unwrap_or(u64::MAX),
@@ -346,9 +367,79 @@ impl<B: RuntimeBackend> Engine<B> {
                 psi: result.usage.psi.clone(),
                 violations: result.violations.clone(),
                 cleanup: result.cleanup.clone(),
-            })?;
+            })?);
         }
-        Ok(result)
+
+        let receipt = self.emit_receipt(
+            id,
+            bundle,
+            &resolved,
+            policy,
+            &result,
+            audit_record.as_ref(),
+        );
+        Ok((result, receipt))
+    }
+
+    /// Builds and persists an unsigned receipt when `receipt_dir` is configured.
+    /// Receipt write failures are non-fatal (the audit record stays authoritative).
+    fn emit_receipt(
+        &self,
+        id: &str,
+        bundle: &Path,
+        resolved: &ResolvedRunSpec,
+        policy: &ExecutionPolicy,
+        result: &ExecutionResult,
+        audit_record: Option<&AuditRecord>,
+    ) -> Option<crate::receipt::Receipt> {
+        let dir = self.receipt_dir.as_ref()?;
+        // Embed a signed chain checkpoint when a local signing key exists.
+        let checkpoint = crate::receipt::load_key().ok().flatten().and_then(|key| {
+            let head = audit_record?;
+            let ledger_name = self
+                .audit_logger
+                .as_ref()
+                .and_then(|l| l.path().file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "audit".to_string());
+            let body = crate::receipt::CheckpointBody {
+                schema: crate::receipt::CHECKPOINT_SCHEMA.to_string(),
+                ledger: ledger_name,
+                chain_head_sha256: head
+                    .record_hash_sha256
+                    .clone()
+                    .unwrap_or_else(|| "0".repeat(64)),
+                chain_head_fnv1a64: head.record_hash_fnv1a64,
+                seq: head.seq,
+                issued_at_unix_ms: crate::receipt::unix_ms_now(),
+            };
+            crate::receipt::sign_checkpoint_body(&body, &key).ok()
+        });
+        let receipt = match crate::receipt::build_receipt(
+            id,
+            self.backend.backend_name(),
+            bundle,
+            resolved,
+            policy,
+            result,
+            audit_record,
+            checkpoint,
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("boxlet: receipt build failed (non-fatal): {e}");
+                return None;
+            }
+        };
+        match crate::receipt::write_receipt(dir, &receipt) {
+            Ok(_path) => Some(receipt),
+            Err(e) => {
+                eprintln!(
+                    "boxlet: receipt write to {} failed (non-fatal): {e}",
+                    dir.display()
+                );
+                None
+            }
+        }
     }
 
     /// Executes a deterministic benchmark suite measuring single-sandbox cold-start latency,

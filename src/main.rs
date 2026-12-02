@@ -45,6 +45,34 @@ struct Cli {
     command: Commands,
 }
 
+/// Subcommands of `boxlet attest`.
+#[derive(Debug, Subcommand)]
+enum AttestCommand {
+    /// Generate the local ed25519 signing keypair under `$BOXLET_HOME/keys/`.
+    Keygen {
+        /// Rotate the key even if one already exists.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Sign an unsigned receipt file into a `boxlet-receipt/v1` artifact.
+    Sign {
+        /// Path to the unsigned receipt JSON (as emitted under `<root>/receipts/`).
+        receipt: PathBuf,
+        /// Output path (default: `<receipt>.signed.json`).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Export a signed `boxlet-checkpoint/v1` for an audit ledger (anti-rollback).
+    Checkpoint {
+        /// Path to the `.jsonl` audit log file.
+        #[arg(long)]
+        file: PathBuf,
+        /// Output path (default: `<ledger>.checkpoint.json`).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Create a container from an OCI bundle (`config.json` honored verbatim).
@@ -107,6 +135,41 @@ enum Commands {
         /// Emit the summary in Prometheus / OpenMetrics text exposition format.
         #[arg(long, conflicts_with = "json")]
         prometheus: bool,
+    },
+    /// Manage the local ed25519 signing key and attest execution receipts (ADR-017).
+    Attest {
+        #[command(subcommand)]
+        command: AttestCommand,
+    },
+    /// Verify a signed `boxlet-receipt/v1` offline against its embedded key,
+    /// an optional pinned fingerprint, an audit ledger, and/or a chain checkpoint.
+    Verify {
+        /// Path to the receipt JSON file.
+        receipt: PathBuf,
+        /// Render the provenance chain and per-check results.
+        #[arg(long)]
+        explain: bool,
+        /// Audit `.jsonl` ledger to check the embedded audit head against.
+        #[arg(long)]
+        ledger: Option<PathBuf>,
+        /// `boxlet-checkpoint/v1` file for anti-rollback comparison (use with `--ledger`).
+        #[arg(long)]
+        checkpoint: Option<PathBuf>,
+        /// Pin the expected signer `ed25519:<fingerprint>`.
+        #[arg(long)]
+        key_fingerprint: Option<String>,
+    },
+    /// Emit per-run `boxlet-cost-event/v1` usage events from an audit ledger.
+    Cost {
+        /// Path to the `.jsonl` audit log file.
+        #[arg(long)]
+        file: PathBuf,
+        /// Emit Prometheus / OpenMetrics text instead of JSONL events.
+        #[arg(long, conflicts_with = "json")]
+        prometheus: bool,
+        /// Emit the `AuditSummary` as JSON (default: JSONL cost events).
+        #[arg(long)]
+        json: bool,
     },
     /// Run host preflight diagnostics for Linux namespaces, cgroup v2, and state directories.
     Doctor {
@@ -620,6 +683,32 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Attest { command } => dispatch_attest(command),
+        Commands::Verify {
+            receipt,
+            explain,
+            ledger,
+            checkpoint,
+            key_fingerprint,
+        } => dispatch_verify(receipt, explain, ledger, checkpoint, key_fingerprint),
+        Commands::Cost {
+            file,
+            prometheus,
+            json,
+        } => {
+            let logger = JsonlAuditLogger::new(&file);
+            if prometheus {
+                let summary = logger.summarize()?;
+                println!("{}", summary.to_prometheus_metrics());
+            } else if json {
+                let summary = logger.summarize()?;
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                let records = logger.read_all()?;
+                print!("{}", boxlet::cost_events_jsonl(&records)?);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::Doctor { json } => {
             let report = run_doctor(&cli.root, &cli.cgroup_parent);
             if json {
@@ -847,6 +936,197 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
     }
 }
 
+fn dispatch_attest(command: AttestCommand) -> Result<ExitCode> {
+    match command {
+        AttestCommand::Keygen { force } => {
+            let key = boxlet::keygen(force)?;
+            println!(
+                "generated ed25519 keypair at {} (key_id={})",
+                boxlet::keys_dir().display(),
+                key.key_id
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        AttestCommand::Sign { receipt, out } => {
+            let key = boxlet::load_key()?.ok_or_else(|| BoxletError::Receipt {
+                reason: format!(
+                    "no signing key found; run `boxlet attest keygen` (keys live under {})",
+                    boxlet::keys_dir().display()
+                ),
+            })?;
+            let mut doc = boxlet::read_receipt(&receipt)?;
+            if doc.signature.is_some() {
+                return Err(BoxletError::Receipt {
+                    reason: format!("receipt {} is already signed", doc.receipt_id),
+                });
+            }
+            let block = boxlet::sign_receipt(&mut doc, &key);
+            let out_path = out.unwrap_or_else(|| {
+                let mut p = receipt.clone().into_os_string();
+                p.push(".signed.json");
+                PathBuf::from(p)
+            });
+            let text = serde_json::to_string_pretty(&doc)?;
+            std::fs::write(&out_path, text).map_err(|source| BoxletError::StateStore {
+                path: out_path.clone(),
+                source,
+            })?;
+            println!(
+                "signed receipt {} with {} -> {}",
+                doc.receipt_id,
+                block.key_id,
+                out_path.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        AttestCommand::Checkpoint { file, out } => {
+            let key = boxlet::load_key()?.ok_or_else(|| BoxletError::Receipt {
+                reason: "no signing key found; run `boxlet attest keygen`".to_string(),
+            })?;
+            let summary = JsonlAuditLogger::new(&file).summarize()?;
+            let checkpoint = boxlet::build_checkpoint(
+                &file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| file.display().to_string()),
+                &summary,
+                &key,
+            )?;
+            let out_path = out.unwrap_or_else(|| {
+                let mut p = file.clone().into_os_string();
+                p.push(".checkpoint.json");
+                PathBuf::from(p)
+            });
+            let text = serde_json::to_string_pretty(&checkpoint)?;
+            std::fs::write(&out_path, text).map_err(|source| BoxletError::StateStore {
+                path: out_path.clone(),
+                source,
+            })?;
+            println!(
+                "checkpoint seq={} head={} signed by {} -> {}",
+                checkpoint.body.seq,
+                &checkpoint.body.chain_head_sha256
+                    [..16.min(checkpoint.body.chain_head_sha256.len())],
+                checkpoint.signer.key_id,
+                out_path.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn dispatch_verify(
+    receipt: PathBuf,
+    explain: bool,
+    ledger: Option<PathBuf>,
+    checkpoint: Option<PathBuf>,
+    key_fingerprint: Option<String>,
+) -> Result<ExitCode> {
+    let doc = boxlet::read_receipt(&receipt)?;
+    let mut report = boxlet::verify_receipt(&doc, key_fingerprint.as_deref());
+
+    if let Some(ledger_path) = &ledger {
+        let summary = JsonlAuditLogger::new(ledger_path).summarize()?;
+        let head = summary
+            .head_hash_sha256
+            .clone()
+            .unwrap_or_else(|| "0".repeat(64));
+        match &doc.audit.ledger_head_sha256 {
+            Some(receipt_head) if *receipt_head == head => {
+                report.checks.push((
+                    "audit.ledger_head".to_string(),
+                    true,
+                    format!("receipt head matches ledger head ({})", &head[..16]),
+                ));
+            }
+            other => {
+                report.checks.push((
+                    "audit.ledger_head".to_string(),
+                    false,
+                    format!(
+                        "receipt head {:?} != ledger head {} — ledger rolled back or receipt stale",
+                        other, head
+                    ),
+                ));
+                report.valid = false;
+            }
+        }
+        if let Some(seq) = doc.audit.ledger_seq {
+            if seq != summary.total_records as u64 {
+                report.checks.push((
+                    "audit.ledger_seq".to_string(),
+                    false,
+                    format!(
+                        "receipt seq {seq} != ledger records {}",
+                        summary.total_records
+                    ),
+                ));
+                report.valid = false;
+            }
+        }
+        if let Some(cp_path) = &checkpoint {
+            let cp_text =
+                std::fs::read_to_string(cp_path).map_err(|source| BoxletError::StateStore {
+                    path: cp_path.clone(),
+                    source,
+                })?;
+            let cp: boxlet::Checkpoint = serde_json::from_str(&cp_text)?;
+            if boxlet::verify_checkpoint(&cp) {
+                report.checks.push((
+                    "checkpoint.signature".to_string(),
+                    true,
+                    format!("checkpoint signed by {}", cp.signer.key_id),
+                ));
+            } else {
+                report.checks.push((
+                    "checkpoint.signature".to_string(),
+                    false,
+                    "checkpoint signature does not verify".to_string(),
+                ));
+                report.valid = false;
+            }
+            let mismatches = boxlet::checkpoint_mismatches(&cp, &summary);
+            if mismatches.is_empty() {
+                report.checks.push((
+                    "checkpoint.head".to_string(),
+                    true,
+                    "checkpoint matches current ledger head".to_string(),
+                ));
+            } else {
+                for m in &mismatches {
+                    report
+                        .checks
+                        .push(("checkpoint.head".to_string(), false, m.clone()));
+                }
+                report.valid = false;
+            }
+        }
+    } else if checkpoint.is_some() {
+        eprintln!("warning: --checkpoint without --ledger verifies the checkpoint signature only");
+    }
+
+    if explain {
+        print!("{}", boxlet::explain_verify(&report, &doc));
+    } else {
+        println!(
+            "verify {}: {} checks, {} failed",
+            doc.receipt_id,
+            report.checks.len(),
+            report.checks.iter().filter(|(_, ok, _)| !*ok).count()
+        );
+        for (name, ok, detail) in &report.checks {
+            if !ok {
+                println!("  FAIL {name}: {detail}");
+            }
+        }
+    }
+    Ok(if report.valid {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
 #[cfg(target_os = "linux")]
 fn dispatch_platform(
     root: PathBuf,
@@ -859,8 +1139,10 @@ fn dispatch_platform(
         return Ok(ExitCode::SUCCESS);
     }
 
-    let backend = boxlet::LinuxBackend::new(root, cgroup_parent);
-    let engine = boxlet::Engine::new(backend).with_optional_audit_logger(audit_logger);
+    let backend = boxlet::LinuxBackend::new(root.clone(), cgroup_parent);
+    let engine = boxlet::Engine::new(backend)
+        .with_optional_audit_logger(audit_logger)
+        .with_receipt_dir(root.join("receipts"));
 
     match command {
         Commands::Create { bundle, id } => {
@@ -1156,6 +1438,9 @@ fn dispatch_platform(
         | Commands::MicrovmConfig { .. }
         | Commands::SeccompExport { .. }
         | Commands::Audit { .. }
+        | Commands::Attest { .. }
+        | Commands::Verify { .. }
+        | Commands::Cost { .. }
         | Commands::Doctor { .. }
         | Commands::Serve { .. }
         | Commands::InternalInit { .. } => Ok(ExitCode::SUCCESS),

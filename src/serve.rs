@@ -138,6 +138,9 @@ pub struct RunRecord {
     pub cancel_requested: bool,
     /// Full `ExecutionResult` on success.
     pub result: Option<ExecutionResult>,
+    /// Unsigned `boxlet-receipt/v1` provenance document when receipts are enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::receipt::Receipt>,
     /// Failure detail on failure.
     pub error: Option<ApiError>,
 }
@@ -217,7 +220,8 @@ impl ServeState {
         let engine = crate::Engine::new(crate::LinuxBackend::new(
             config.state_root.clone(),
             config.cgroup_parent.clone(),
-        ));
+        ))
+        .with_receipt_dir(config.state_root.join("receipts"));
         Self {
             registry: Mutex::new(Registry::new()),
             #[cfg(target_os = "linux")]
@@ -315,6 +319,7 @@ impl ServeState {
                 finished_at: None,
                 cancel_requested: false,
                 result: None,
+                receipt: None,
                 error: None,
             };
             reg.runs.insert(
@@ -402,7 +407,7 @@ impl ServeState {
 
             let result = state
                 .engine
-                .run(&job.container_id, &job.bundle, &job.policy);
+                .run_with_receipt(&job.container_id, &job.bundle, &job.policy);
 
             let mut reg = state.registry.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(entry) = reg.runs.get_mut(&run_id) {
@@ -417,9 +422,10 @@ impl ServeState {
                     ));
                 } else {
                     match result {
-                        Ok(exec) => {
+                        Ok((exec, receipt)) => {
                             entry.record.status = RunStatus::Succeeded;
                             entry.record.result = Some(exec);
+                            entry.record.receipt = receipt;
                         }
                         Err(err) => {
                             entry.record.status = RunStatus::Failed;
@@ -761,12 +767,20 @@ fn run_artifacts(state: &ServeState, run_id: &str) -> HttpResponse {
             ),
         );
     }
+    let receipt_ref = record.receipt.as_ref().map(|r| {
+        serde_json::json!({
+            "schema": r.schema,
+            "receipt_id": r.receipt_id,
+            "signed": r.signature.is_some(),
+        })
+    });
     HttpResponse::json(
         200,
         "OK",
         &serde_json::json!({
             "diff_manifest": null,
             "snapshot_refs": [],
+            "receipt": receipt_ref,
         }),
     )
 }

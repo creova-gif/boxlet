@@ -36,6 +36,11 @@ pub trait RuntimeBackend: Send + Sync {
 
     /// Runs a container end-to-end with a merged [`ResolvedRunSpec`] and returns structured results.
     fn run(&self, id: &str, bundle: &Path, resolved: &ResolvedRunSpec) -> Result<ExecutionResult>;
+
+    /// Stable backend identity string recorded in receipts (ADR-017).
+    fn backend_name(&self) -> &'static str {
+        "unknown"
+    }
 }
 
 /// Snapshot of cgroup v2 telemetry read prior to cgroup teardown.

@@ -15,6 +15,7 @@ pub(crate) mod linux;
 pub mod microvm;
 pub mod oci;
 pub mod policy;
+pub mod receipt;
 #[cfg(feature = "pull")]
 pub mod registry;
 pub mod rootfsimg;
@@ -45,6 +46,14 @@ pub use oci::BundleBuilder;
 pub use policy::{
     build_default_seccomp_profile, load_seccomp_profile, BindMountSpec, IoMaxRule, PsiMetrics,
     TmpfsMountSpec,
+};
+pub use receipt::{
+    boxlet_home, build_checkpoint, build_receipt, checkpoint_mismatches, cost_events_from_records,
+    cost_events_jsonl, explain_verify, keygen, keys_dir, load_key, load_key_from, read_receipt,
+    receipt_canonical_bytes, sign_checkpoint_body, sign_receipt, summarize_ledger,
+    verify_checkpoint, verify_receipt, write_receipt, BoxletKey, Checkpoint, CheckpointBody,
+    CostEvent, Receipt, ReceiptAudit, ReceiptBindings, ReceiptResult, SignatureBlock, VerifyReport,
+    CHECKPOINT_SCHEMA, COST_EVENT_SCHEMA, RECEIPT_SCHEMA,
 };
 #[cfg(feature = "pull")]
 pub use registry::{parse_image_ref, pull_image, ImageRef, PullReport};

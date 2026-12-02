@@ -204,6 +204,10 @@ impl RuntimeBackend for LinuxBackend {
         Ok(states)
     }
 
+    fn backend_name(&self) -> &'static str {
+        "linux-cgroup-v2"
+    }
+
     fn run(&self, id: &str, bundle: &Path, resolved: &ResolvedRunSpec) -> Result<ExecutionResult> {
         let start_time = Instant::now();
         // Become a child subreaper so when intermediate `boxlet __init` exits after forking

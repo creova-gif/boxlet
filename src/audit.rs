@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::error::{BoxletError, Result};
 use crate::policy::{CleanupStatus, PolicyViolations, PsiMetrics};
@@ -141,6 +142,16 @@ pub struct AuditSummary {
     pub hash_chain_valid: bool,
     /// The `record_hash_fnv1a64` of the final record in the audit log (`0` if empty).
     pub head_hash_fnv1a64: u64,
+    /// True when every v2 record's SHA-256 chain fields verify (ADR-017). v1-only ledgers trivially pass.
+    #[serde(default = "default_true")]
+    pub sha256_chain_valid: bool,
+    /// SHA-256 chain head of the final record: `record_hash_sha256` for v2 tails, canonical-JSON digest for v1 tails (`None` if empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_hash_sha256: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl AuditSummary {
@@ -258,6 +269,47 @@ impl AuditSummary {
     }
 }
 
+fn default_chain_version() -> u8 {
+    1
+}
+
+/// Computes the v2 SHA-256 chain digest over sequence number, previous SHA-256
+/// chain hash, timestamp, and canonical event JSON (ADR-017).
+pub fn compute_hash_sha256(
+    seq: u64,
+    prev_hash_sha256: &str,
+    timestamp_unix_ms: u64,
+    event: &AuditEvent,
+) -> Result<String> {
+    let event_bytes = serde_json::to_vec(event)?;
+    let mut hasher = Sha256::new();
+    hasher.update(seq.to_le_bytes());
+    hasher.update(prev_hash_sha256.as_bytes());
+    hasher.update(timestamp_unix_ms.to_le_bytes());
+    hasher.update(&event_bytes);
+    Ok(hex_lower(&hasher.finalize()))
+}
+
+/// SHA-256 hex digest of an arbitrary byte slice.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex_lower(&Sha256::digest(bytes))
+}
+
+/// SHA-256 hex digest of a value's canonical JSON serialization.
+pub fn sha256_json<T: Serialize>(value: &T) -> Result<String> {
+    Ok(sha256_hex(&serde_json::to_vec(value)?))
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
 /// Timestamped, hash-chained envelope written as a single JSON Line in an audit log file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditRecord {
@@ -270,6 +322,15 @@ pub struct AuditRecord {
     /// Deterministic 64-bit FNV-1a digest over `(seq, prev_hash_fnv1a64, timestamp_unix_ms, event)`.
     #[serde(default)]
     pub record_hash_fnv1a64: u64,
+    /// Audit chain format version. Absent ⇒ 1 (FNV-1a only); v2 records also carry SHA-256 chain fields (ADR-017).
+    #[serde(default = "default_chain_version")]
+    pub chain_version: u8,
+    /// Hex SHA-256 of the previous v2 record's `record_hash_sha256` (bridge: SHA-256 of the previous record's canonical JSON when upgrading from v1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_hash_sha256: Option<String>,
+    /// Deterministic SHA-256 digest over `(seq, prev_hash_sha256, timestamp_unix_ms, event)` for v2 records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_hash_sha256: Option<String>,
     /// Unix epoch timestamp in milliseconds when the event was recorded.
     pub timestamp_unix_ms: u64,
     /// Flattened structured audit event payload.
@@ -296,16 +357,41 @@ impl AuditRecord {
 
     /// Creates a new hash-chained [`AuditRecord`] at `seq` linked to `prev_hash_fnv1a64`.
     pub fn new_chained(seq: u64, prev_hash_fnv1a64: u64, event: AuditEvent) -> Result<Self> {
-        let timestamp_unix_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-            .unwrap_or(0);
+        let timestamp_unix_ms = unix_ms_now();
         let record_hash_fnv1a64 =
             Self::compute_hash(seq, prev_hash_fnv1a64, timestamp_unix_ms, &event)?;
         Ok(Self {
             seq,
             prev_hash_fnv1a64,
             record_hash_fnv1a64,
+            chain_version: 1,
+            prev_hash_sha256: None,
+            record_hash_sha256: None,
+            timestamp_unix_ms,
+            event,
+        })
+    }
+
+    /// Creates a v2 hash-chained [`AuditRecord`] carrying both the legacy FNV-1a
+    /// chain fields and the ADR-017 SHA-256 chain fields.
+    pub fn new_chained_v2(
+        seq: u64,
+        prev_hash_fnv1a64: u64,
+        prev_hash_sha256: String,
+        event: AuditEvent,
+    ) -> Result<Self> {
+        let timestamp_unix_ms = unix_ms_now();
+        let record_hash_fnv1a64 =
+            Self::compute_hash(seq, prev_hash_fnv1a64, timestamp_unix_ms, &event)?;
+        let record_hash_sha256 =
+            compute_hash_sha256(seq, &prev_hash_sha256, timestamp_unix_ms, &event)?;
+        Ok(Self {
+            seq,
+            prev_hash_fnv1a64,
+            record_hash_fnv1a64,
+            chain_version: 2,
+            prev_hash_sha256: Some(prev_hash_sha256),
+            record_hash_sha256: Some(record_hash_sha256),
             timestamp_unix_ms,
             event,
         })
@@ -313,19 +399,26 @@ impl AuditRecord {
 
     /// Creates a standalone genesis [`AuditRecord`] (`seq = 1`, `prev_hash_fnv1a64 = 0`) stamped with the current Unix epoch timestamp.
     pub fn new(event: AuditEvent) -> Self {
-        let timestamp_unix_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-            .unwrap_or(0);
+        let timestamp_unix_ms = unix_ms_now();
         let record_hash_fnv1a64 = Self::compute_hash(1, 0, timestamp_unix_ms, &event).unwrap_or(0);
         Self {
             seq: 1,
             prev_hash_fnv1a64: 0,
             record_hash_fnv1a64,
+            chain_version: 1,
+            prev_hash_sha256: None,
+            record_hash_sha256: None,
             timestamp_unix_ms,
             event,
         }
     }
+}
+
+fn unix_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
 
 /// Append-only JSON Lines (`.jsonl`) audit logger with `0600` owner-only file permissions.
@@ -384,7 +477,7 @@ impl JsonlAuditLogger {
             }
         }
 
-        let (next_seq, prev_hash) = match last_record {
+        let (next_seq, prev_hash) = match last_record.as_ref() {
             Some(last) => {
                 let seq = if last.seq == 0 {
                     count.saturating_add(1)
@@ -396,7 +489,19 @@ impl JsonlAuditLogger {
             None => (1, 0),
         };
 
-        let rec = AuditRecord::new_chained(next_seq, prev_hash, event)?;
+        // ADR-017 v2 chain: continue `record_hash_sha256` when the tail is v2,
+        // otherwise bridge with SHA-256 of the previous record's canonical JSON
+        // (or 64 zeros for a genesis v2 record).
+        let prev_hash_sha256 = match last_record.as_ref() {
+            Some(last) if last.chain_version >= 2 => last
+                .record_hash_sha256
+                .clone()
+                .unwrap_or_else(|| "0".repeat(64)),
+            Some(last) => sha256_json(last)?,
+            None => "0".repeat(64),
+        };
+
+        let rec = AuditRecord::new_chained_v2(next_seq, prev_hash, prev_hash_sha256, event)?;
         let mut line = serde_json::to_string(&rec)?;
         line.push('\n');
 
@@ -482,10 +587,10 @@ impl JsonlAuditLogger {
         Ok(records)
     }
 
-    /// Verifies both chronological monotonicity and FNV-1a 64-bit hash-chain integrity across the audit ledger.
+    /// Verifies chronological monotonicity, FNV-1a 64-bit hash-chain integrity, and (for v2 records) SHA-256 chain integrity across the audit ledger.
     pub fn verify_integrity(&self) -> Result<bool> {
         let summary = self.summarize()?;
-        Ok(summary.chronological_valid && summary.hash_chain_valid)
+        Ok(summary.chronological_valid && summary.hash_chain_valid && summary.sha256_chain_valid)
     }
 
     /// Aggregates all records in the `.jsonl` audit log into an [`AuditSummary`] and verifies chronological and hash-chain integrity.
@@ -494,10 +599,12 @@ impl JsonlAuditLogger {
         let mut summary = AuditSummary {
             chronological_valid: true,
             hash_chain_valid: true,
+            sha256_chain_valid: true,
             ..AuditSummary::default()
         };
         let mut prev_ts: Option<u64> = None;
         let mut expected_prev_hash: u64 = 0;
+        let mut sha_prev_for_next = "0".repeat(64);
 
         for (idx, rec) in records.into_iter().enumerate() {
             summary.total_records += 1;
@@ -523,6 +630,26 @@ impl JsonlAuditLogger {
             }
             expected_prev_hash = rec.record_hash_fnv1a64;
             summary.head_hash_fnv1a64 = rec.record_hash_fnv1a64;
+
+            // ADR-017 v2 SHA-256 chain verification.
+            if rec.chain_version >= 2 {
+                let expected_prev = sha_prev_for_next.clone();
+                let computed = compute_hash_sha256(
+                    rec.seq,
+                    &expected_prev,
+                    rec.timestamp_unix_ms,
+                    &rec.event,
+                )?;
+                if rec.prev_hash_sha256.as_deref() != Some(expected_prev.as_str())
+                    || rec.record_hash_sha256.as_deref() != Some(computed.as_str())
+                {
+                    summary.sha256_chain_valid = false;
+                }
+                sha_prev_for_next = rec.record_hash_sha256.clone().unwrap_or(computed);
+            } else {
+                sha_prev_for_next = sha256_json(&rec)?;
+            }
+            summary.head_hash_sha256 = Some(sha_prev_for_next.clone());
 
             match rec.event {
                 AuditEvent::ContainerRunCompleted {

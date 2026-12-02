@@ -502,6 +502,13 @@ impl RuntimeBackend for MicroVmBackend {
         self.state_store.list()
     }
 
+    fn backend_name(&self) -> &'static str {
+        match self.vm_config.driver {
+            VmmDriver::Firecracker => "firecracker-vm",
+            VmmDriver::Libkrun => "libkrun-vm",
+        }
+    }
+
     fn run(&self, id: &str, bundle: &Path, resolved: &ResolvedRunSpec) -> Result<ExecutionResult> {
         validate_container_id(id)?;
         self.vm_config.validate()?;
