@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snapshot &amp; rollback — boxlet</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="brand.css">
+</head>
+<body>
+
+<div class="preview-banner">
+  <span>DESIGN PREVIEW — 05.7 SNAPSHOT &amp; ROLLBACK · PROPOSED CONCEPT</span>
+  <span><a href="index.html">← all previews</a></span>
+</div>
+
+<header class="snap-header">
+  <div class="kicker kicker-dim" style="font-size:13px">05 · APPLICATIONS — SNAPSHOT &amp; ROLLBACK</div>
+  <h1 class="snap-title">State is a stack of layers.</h1>
+</header>
+
+<div class="snap-body">
+  <!-- timeline -->
+  <section class="snap-main">
+    <div class="label" style="font-family:var(--font-mono);font-size:11px;letter-spacing:.12em;color:var(--color-slate)">WORKSPACE — LAYER TIMELINE</div>
+
+    <div class="layer-row">
+      <div class="layer">
+        <div class="box base"><div class="sha">sha 9c41…e2</div><div class="name">base</div></div>
+        <div class="sub">L0 · immutable</div>
+      </div>
+      <div class="layer-link"></div>
+      <div class="layer">
+        <div class="box"><div class="sha">sha 77ae…10</div><div class="name">setup</div></div>
+        <div class="sub">L1 · +312 MiB</div>
+      </div>
+      <div class="layer-link"></div>
+      <div class="layer">
+        <div class="box"><div class="sha">sha a4f0…3c</div><div class="name">deps</div></div>
+        <div class="sub">L2 · +88 MiB</div>
+      </div>
+      <div class="layer-link"></div>
+      <div class="layer">
+        <div class="box head"><div class="sha">sha d18b…f7</div><div class="name">agent-run-02</div></div>
+        <div class="sub head">L3 · HEAD · +4.2 KiB</div>
+      </div>
+      <div class="layer-link dashed"></div>
+      <div class="layer">
+        <div class="box next"><div class="sha">unwritten</div><div class="name">agent-run-03</div></div>
+        <div class="sub">L4 · next cell</div>
+      </div>
+    </div>
+
+    <div class="snap-actions">
+      <div class="promote">▸ promote agent-run-02 → becomes new base</div>
+      <div class="rollback">◂ rollback HEAD → base · audit 0x2c41</div>
+      <div class="diff">≡ diff L0→L3 · deterministic manifest</div>
+    </div>
+  </section>
+
+  <!-- side -->
+  <aside class="snap-side">
+    <div class="card">
+      <div class="label">DIFF — L0 → L3</div>
+      <div class="snap-diff"><span class="add">+ /workspace/plan.json</span>  4.2 KiB
+<span class="mod">~ /etc/resolv.conf</span>  modified
+<span class="del">- /tmp/scratch.sock</span>  removed</div>
+      <div class="snap-foot">manifest sha · stable across runs</div>
+    </div>
+
+    <div class="card-dark">
+      <div class="label">RULES</div>
+      <p style="font-size:13px;line-height:160%;color:#B8B0A0">Layers read bottom-up; time flows left → right. HEAD is the only filled cell. Patina edges mean the transition was verified and recorded. Dashed means a fork that doesn't exist yet.</p>
+    </div>
+  </aside>
+</div>
+
+</body>
+</html>

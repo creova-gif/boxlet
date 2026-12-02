@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snapshots &amp; deterministic diffs — boxlet docs</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="brand.css">
+</head>
+<body>
+
+<div class="preview-banner">
+  <span>DESIGN PREVIEW — 05.4 DOCS SITE · PROPOSED CONCEPT</span>
+  <span><a href="index.html">← all previews</a></span>
+</div>
+
+<!-- browser chrome -->
+<div class="insp-topbar" style="height:57px">
+  <div style="display:flex;gap:6px">
+    <span style="width:11px;height:11px;border-radius:50%;background:#D8D0C2"></span>
+    <span style="width:11px;height:11px;border-radius:50%;background:#D8D0C2"></span>
+    <span style="width:11px;height:11px;border-radius:50%;background:#D8D0C2"></span>
+  </div>
+  <div class="chip mono" style="margin-left:16px">docs.boxlet.dev / runtime / snapshots</div>
+  <span class="kicker kicker-dim" style="margin-left:auto">05 · APPLICATIONS — DOCS SITE</span>
+</div>
+
+<!-- nav -->
+<nav class="docs-nav-top">
+  <div class="docs-wordmark"><span class="mark">[■]</span> boxlet <span class="suffix">docs</span></div>
+  <div class="docs-links">
+    <a href="#">Guides</a>
+    <a href="#" class="active">Runtime</a>
+    <a href="#">API</a>
+    <a href="#">ADRs</a>
+    <a href="#">Threat model</a>
+  </div>
+  <div class="docs-search">〉 search &nbsp;⌘K</div>
+</nav>
+
+<div class="docs-body">
+  <!-- left sidebar -->
+  <aside class="docs-side">
+    <div class="group-label">RUNTIME</div>
+    <a href="#">Lifecycle</a>
+    <a href="#">Namespaces &amp; capabilities</a>
+    <a href="#" class="active">Snapshots &amp; diffs</a>
+    <a href="#">Rootless mode</a>
+    <a href="#">MicroVM backend</a>
+    <a href="#">Resource limits</a>
+    <div class="group-label spaced">ENGINE</div>
+    <a href="#">Workspaces &amp; branches</a>
+    <a href="#">Audit trail</a>
+  </aside>
+
+  <!-- main -->
+  <main class="docs-main">
+    <div class="kicker">RUNTIME ▸ SNAPSHOTS</div>
+    <h1 class="docs-h1">Snapshots &amp; deterministic diffs</h1>
+    <p class="docs-lede">Every cell's root filesystem is content-addressed. A snapshot freezes the overlay at a point in time; a diff compares two snapshots byte-for-byte and reports the delta as a structured, deterministic manifest.</p>
+
+    <div class="docs-term">
+      <div class="comment"># freeze the workspace, take a snapshot</div>
+      <div class="cmd"><span class="prompt">$</span> boxlet snapshot cell-7f3a --name base</div>
+      <div class="out-ok">snap: base → sha256:9c41…e2</div>
+      <div class="cmd"><span class="prompt">$</span> boxlet diff base agent-run-02</div>
+      <div class="out-dim">+ /workspace/result.json &nbsp;· 4.2 KiB &nbsp;· written</div>
+      <div class="out-dim">~ /etc/resolv.conf &nbsp;· modified</div>
+    </div>
+
+    <div class="docs-cards">
+      <div class="card">
+        <div class="tag patina">DETERMINISTIC</div>
+        <p>Same inputs, same manifest — diffs are diffable.</p>
+      </div>
+      <div class="card">
+        <div class="tag rust">APPEND-ONLY</div>
+        <p>Snapshots are immutable; rollback promotes an older layer.</p>
+      </div>
+    </div>
+  </main>
+
+  <!-- right TOC -->
+  <aside class="docs-toc">
+    <div class="toc-label">ON THIS PAGE</div>
+    <a href="#" class="active">Taking a snapshot</a>
+    <a href="#">Diff semantics</a>
+    <a href="#">Promoting a branch</a>
+    <a href="#">Deterministic rollback</a>
+    <div style="margin-top:12px"><span class="chip">prev · next →</span></div>
+  </aside>
+</div>
+
+</body>
+</html>

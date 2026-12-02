@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>boxlet console — proposed concept</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="brand.css">
+</head>
+<body>
+
+<div class="preview-banner">
+  <span>DESIGN PREVIEW — 05.8–05.12 CONSOLE · PROPOSED CONCEPT v0.1.x</span>
+  <span><a href="index.html">← all previews</a></span>
+</div>
+
+<div class="console">
+  <!-- sidebar -->
+  <aside class="console-side">
+    <div class="console-brand">
+      <svg class="mark" viewBox="0 0 20 20" fill="none"><rect x="1" y="1" width="18" height="18" stroke="#C24E1B" stroke-width="1.5"/><rect x="6" y="6" width="8" height="8" fill="#C24E1B"/></svg>
+      <span class="name">boxlet</span>
+      <span class="tag">console</span>
+    </div>
+    <nav class="console-nav">
+      <div class="nav-group">RUNTIME</div>
+      <a href="#" data-view="overview">Overview</a>
+      <a href="#" data-view="executions">Executions</a>
+      <a href="#" data-view="containers">Containers</a>
+      <a href="#" data-view="workspaces" data-target="workspaces">Workspaces</a>
+      <a href="#" data-view="branches" data-target="branches">Branches</a>
+      <a href="#" data-view="policies" data-target="policy">Policies</a>
+      <a href="#" data-view="audit" data-target="audit">Audit</a>
+      <div class="nav-group">HOST</div>
+      <a href="#" data-view="bench" data-target="bench">Benchmarks</a>
+      <a href="#" data-view="diagnostics">Diagnostics</a>
+    </nav>
+    <div class="console-foot">PROPOSED CONCEPT<br>v0.1.x · Linux 5.15+</div>
+  </aside>
+
+  <div class="console-main">
+
+    <!-- ============ 05.8 POLICY EDITOR ============ -->
+    <section class="view active" id="view-policy">
+      <header class="console-head">
+        <div>
+          <div class="console-crumb">POLICIES / agent-ci</div>
+          <div class="console-title">Execution policy — agent-ci</div>
+        </div>
+        <div class="console-actions">
+          <span class="chip">preset: minimal</span>
+          <span class="btn btn-ghost">Save as preset</span>
+          <span class="btn btn-solid">boxlet run ▶</span>
+        </div>
+      </header>
+      <div class="console-body" style="flex-direction:row;gap:24px;align-items:flex-start">
+        <!-- requested -->
+        <div class="card" style="flex:1.15;padding:0">
+          <div style="padding:14px 20px;border-bottom:1px solid #EDE7DC"><span class="panel-label" style="padding:0">REQUESTED POLICY</span></div>
+          <div class="kv-rows" style="padding:6px 20px 14px">
+            <div class="kv-row"><span class="k">memory.max</span><span class="v">512MiB</span></div>
+            <div class="kv-row"><span class="k">cpu.max</span><span class="v">200000/100000 (2.0 CPU)</span></div>
+            <div class="kv-row"><span class="k">pids.max</span><span class="v">256</span></div>
+            <div class="kv-row"><span class="k">network</span><span class="v">none (CLONE_NEWNET absent)</span></div>
+            <div class="kv-row"><span class="k">timeout</span><span class="v">120s</span></div>
+            <div class="kv-row"><span class="k">mounts</span><span class="v">/usr,/lib ro · /workspace rw</span></div>
+            <div class="kv-row"><span class="k">scratch (tmpfs)</span><span class="v">/tmp · 64MiB</span></div>
+            <div class="kv-row"><span class="k">seccomp</span><span class="v">default-deny · 214 rules</span></div>
+            <div class="kv-row"><span class="k">max_output_bytes</span><span class="v">1MiB / stream</span></div>
+          </div>
+          <div style="padding:0 20px 18px">
+            <div class="warn-box">
+              <span class="tag">WARN</span>
+              <p>Requesting CAP_NET_RAW drops to fail-closed validation: UnsupportedExecution unless the policy declares it explicitly.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- effective -->
+        <div style="flex:1;display:flex;flex-direction:column;gap:20px">
+          <div class="card" style="padding:0">
+            <div style="padding:14px 20px;border-bottom:1px solid #EDE7DC"><span class="panel-label" style="padding:0">EFFECTIVE POLICY — AS ENFORCED</span></div>
+            <div class="kv-rows" style="padding:6px 20px 14px">
+              <div class="kv-row"><span class="k">namespaces</span><span class="v">pid mnt uts ipc</span></div>
+              <div class="kv-row"><span class="k">capabilities</span><span class="v" style="color:var(--color-patina)">all dropped</span></div>
+              <div class="kv-row"><span class="k">no_new_privs</span><span class="v">set</span></div>
+              <div class="kv-row"><span class="k">rootfs</span><span class="v">pivot_root + masked /proc</span></div>
+              <div class="kv-row"><span class="k">cgroup</span><span class="v">boxlet.slice/exec-9f2</span></div>
+              <div class="kv-row"><span class="k">privilege</span><span class="v">root required (V1)</span></div>
+            </div>
+          </div>
+          <div class="card-dark" style="padding:16px 20px">
+            <div style="font-family:var(--font-mono);font-size:10px;letter-spacing:.12em;color:#8A8171;margin-bottom:8px">POLICY JSON — policy-export</div>
+            <pre class="mono" style="font-size:11.5px;line-height:160%;color:#B8B0A0;white-space:pre-wrap">{
+  "memory_max": "512MiB",
+  "cpu_max": "200000 100000",
+  "pids_max": 256,
+  "network": "none",
+  "timeout_secs": 120,
+  "mounts": ["/usr:ro", "/lib:ro", "/workspace:rw"],
+  "scratch_tmpfs": "64MiB",
+  "seccomp": "default-deny",
+  "max_output_bytes": "1MiB"
+}</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 05.9 WORKSPACES & SNAPSHOTS ============ -->
+    <section class="view" id="view-workspaces">
+      <header class="console-head">
+        <div>
+          <div class="console-crumb">WORKSPACES / ci-runner</div>
+          <div class="console-title">Workspaces &amp; snapshots — ci-runner</div>
+        </div>
+        <div class="console-actions">
+          <span class="chip">base: snap-0388</span>
+          <span class="btn btn-ghost">Diff vs base</span>
+          <span class="btn btn-solid">branch-run ▶</span>
+        </div>
+      </header>
+      <div class="console-body" style="flex-direction:row;gap:24px;align-items:flex-start">
+        <div class="card" style="flex:1;padding:0">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 20px;border-bottom:1px solid #EDE7DC">
+            <span class="panel-label" style="padding:0">SNAPSHOTS — 6</span>
+            <span class="mono" style="font-size:11px;color:var(--color-rust);cursor:pointer">+ snapshot</span>
+          </div>
+          <div style="padding:8px 20px 14px;display:flex;flex-direction:column">
+            <div class="kv-row"><span class="k" style="font-size:13px;font-weight:600">snap-0412 · try-brotli</span><span class="chip" style="padding:1px 8px"><span class="dot dot-rust"></span><span style="font-size:9px">active</span></span></div>
+            <div class="kv-row"><span class="k" style="font-size:13px">snap-0409 · fixture-jwks</span><span class="v" style="font-size:11px;color:var(--color-slate)">2h ago · 41MiB</span></div>
+            <div class="kv-row"><span class="k" style="font-size:13px">snap-0401 · try-zstd-19</span><span class="v" style="font-size:11px;color:var(--color-slate)">1d ago · 38MiB</span></div>
+            <div class="kv-row"><span class="k" style="font-size:13px">snap-0388 · base</span><span class="chip" style="padding:1px 8px"><span class="dot dot-verified"></span><span style="font-size:9px">pinned</span></span></div>
+          </div>
+          <div style="padding:14px 20px;border-top:1px solid #EDE7DC">
+            <p style="font-size:12px;line-height:150%;color:var(--color-slate)">Snapshots are content-addressed and append-only. Branches inherit the parent's overlay.</p>
+          </div>
+        </div>
+
+        <div style="flex:1;display:flex;flex-direction:column;gap:20px">
+          <div class="card" style="padding:16px 20px">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:12px">
+              <span class="panel-label" style="padding:0">SELECTED — snap-0412</span>
+              <span class="mono" style="font-size:10px;color:#B0A692">30 min ago</span>
+            </div>
+            <div class="kv-rows">
+              <div class="kv-row"><span class="k">digest</span><span class="v">sha256:9f2c…41de</span></div>
+              <div class="kv-row"><span class="k">parent</span><span class="v">snap-0388 (base)</span></div>
+              <div class="kv-row"><span class="k">policy digest</span><span class="v">pol-a91f (matches base)</span></div>
+              <div class="kv-row"><span class="k">overlay writes</span><span class="v">+6.2MiB · 214 files</span></div>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <span class="btn" style="flex:1;justify-content:center">branch</span>
+            <span class="btn" style="flex:1;justify-content:center">diff</span>
+            <span class="btn" style="flex:1;justify-content:center">rollback</span>
+            <span class="btn btn-solid" style="flex:1;justify-content:center">promote</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 05.10 BRANCHES & EVALUATION ============ -->
+    <section class="view" id="view-branches">
+      <header class="console-head">
+        <div>
+          <div class="console-crumb">BRANCHES / eval-7f3</div>
+          <div class="console-title">Parallel branches &amp; evaluation</div>
+        </div>
+        <div class="console-actions">
+          <span class="chip">eval: compile-bench · n=256/cell</span>
+          <span class="btn btn-ghost">Compare cells</span>
+          <span class="btn btn-solid">eval run ▶</span>
+        </div>
+      </header>
+      <div class="console-body">
+        <div class="stat-row">
+          <div class="stat-card"><div class="s-label">PROMOTION BUDGET</div><div class="s-value">1 promoted / 4 cells</div></div>
+          <div class="stat-card"><div class="s-label">CONCURRENCY</div><div class="s-value">4 cells · 512MiB each</div></div>
+          <div class="stat-card"><div class="s-label">METRIC</div><div class="s-value">p95 wall latency</div></div>
+        </div>
+
+        <div class="c-table">
+          <div class="t-head">
+            <div class="t-cell">CELL</div>
+            <div class="t-cell">POLICY DELTA</div>
+            <div class="t-cell" style="flex:0 0 153px">RUNS</div>
+            <div class="t-cell" style="flex:0 0 153px">P95</div>
+            <div class="t-cell" style="flex:0 0 153px">Δ vs BASE</div>
+            <div class="t-verdict">VERDICT</div>
+          </div>
+          <div class="t-row">
+            <div class="t-cell">base · zstd-3</div>
+            <div class="t-cell">—</div>
+            <div class="t-cell" style="flex:0 0 153px">256/256</div>
+            <div class="t-cell" style="flex:0 0 153px">412ms</div>
+            <div class="t-cell" style="flex:0 0 153px">—</div>
+            <div class="t-verdict ref">reference</div>
+          </div>
+          <div class="t-row">
+            <div class="t-cell">try-zstd-19</div>
+            <div class="t-cell">cpu.max 2.0→1.5</div>
+            <div class="t-cell" style="flex:0 0 153px">256/256</div>
+            <div class="t-cell" style="flex:0 0 153px">348ms</div>
+            <div class="t-cell" style="flex:0 0 153px;color:var(--color-patina)">−15.5%</div>
+            <div class="t-verdict winner">winner</div>
+          </div>
+          <div class="t-row">
+            <div class="t-cell">try-brotli</div>
+            <div class="t-cell">mem 512→768MiB</div>
+            <div class="t-cell" style="flex:0 0 153px">256/256</div>
+            <div class="t-cell" style="flex:0 0 153px">389ms</div>
+            <div class="t-cell" style="flex:0 0 153px">−5.6%</div>
+            <div class="t-verdict kept">kept</div>
+          </div>
+          <div class="t-row">
+            <div class="t-cell">fixture-jwks</div>
+            <div class="t-cell">seccomp +5 rules</div>
+            <div class="t-cell" style="flex:0 0 153px">31/256</div>
+            <div class="t-cell" style="flex:0 0 153px">—</div>
+            <div class="t-cell" style="flex:0 0 153px">aborted</div>
+            <div class="t-verdict fail">fail-closed</div>
+          </div>
+        </div>
+
+        <div class="warn-box">
+          <span class="tag">EVAL</span>
+          <p><strong>Recommendation: promote try-zstd-19</strong> — p95 −15.5% at equal memory, all 256 runs clean, policy digest matches base except cpu.max.</p>
+        </div>
+        <div class="note-line">ILLUSTRATIVE — conceptual console for a proposed feature set</div>
+      </div>
+    </section>
+
+    <!-- ============ 05.11 AUDIT & OBSERVABILITY ============ -->
+    <section class="view" id="view-audit">
+      <header class="console-head">
+        <div>
+          <div class="console-crumb">AUDIT / exec-9f2</div>
+          <div class="console-title">Audit log — execution timeline</div>
+        </div>
+        <div class="console-actions">
+          <span class="chip">stream: append-only · signed digests</span>
+          <span class="btn btn-ghost">Export JSONL</span>
+          <span class="btn btn-solid">Verify chain</span>
+        </div>
+      </header>
+      <div class="console-body">
+        <div class="filter-row">
+          <span class="f-label">filter:</span>
+          <span class="chip active">exec-9f2</span>
+          <span class="chip">seccomp-denied ×3</span>
+          <span class="chip">output-capped ×1</span>
+          <span class="chip">timeout</span>
+          <span class="chain-ok">chain verified ✓ 1,204 events</span>
+        </div>
+
+        <div style="display:flex;gap:24px;align-items:flex-start">
+          <!-- event table -->
+          <div class="card" style="flex:1.15;padding:0">
+            <div class="c-table" style="border:none;border-radius:0">
+              <div class="t-head">
+                <div class="t-cell" style="flex:0 0 117px">TS</div>
+                <div class="t-cell" style="flex:0 0 148px">EVENT</div>
+                <div class="t-cell">DETAIL</div>
+                <div class="t-cell" style="flex:0 0 102px">POLICY</div>
+              </div>
+              <div class="t-row"><div class="t-cell" style="flex:0 0 117px">+0.012</div><div class="t-cell" style="flex:0 0 148px">spawn</div><div class="t-cell">cell-7f3a · uid 1000 → 65534</div><div class="t-cell" style="flex:0 0 102px">pol-a91f</div></div>
+              <div class="t-row"><div class="t-cell" style="flex:0 0 117px">+0.014</div><div class="t-cell" style="flex:0 0 148px">pivot_root</div><div class="t-cell">overlay upper=tmpfs</div><div class="t-cell" style="flex:0 0 102px">pol-a91f</div></div>
+              <div class="t-row"><div class="t-cell" style="flex:0 0 117px">+0.019</div><div class="t-cell" style="flex:0 0 148px">seccomp</div><div class="t-cell">214 rules · fail-closed</div><div class="t-cell" style="flex:0 0 102px">pol-a91f</div></div>
+              <div class="t-row"><div class="t-cell" style="flex:0 0 117px">+0.233</div><div class="t-cell" style="flex:0 0 148px" style="color:var(--color-violated)">seccomp-deny</div><div class="t-cell">ptrace(0) · EACCES · counted</div><div class="t-cell" style="flex:0 0 102px">pol-a91f</div></div>
+              <div class="t-row"><div class="t-cell" style="flex:0 0 117px">+1.204</div><div class="t-cell" style="flex:0 0 148px">write</div><div class="t-cell">/workspace/plan.json · 4.2 KiB</div><div class="t-cell" style="flex:0 0 102px">pol-a91f</div></div>
+              <div class="t-row"><div class="t-cell" style="flex:0 0 117px">+2.871</div><div class="t-cell" style="flex:0 0 148px">snapshot</div><div class="t-cell">snap-0412 · sha256:9f2c…41de</div><div class="t-cell" style="flex:0 0 102px">pol-a91f</div></div>
+              <div class="t-row"><div class="t-cell" style="flex:0 0 117px">+3.102</div><div class="t-cell" style="flex:0 0 148px" style="color:var(--color-violated)">seccomp-deny</div><div class="t-cell">socket(AF_INET) · EACCES · counted</div><div class="t-cell" style="flex:0 0 102px">pol-a91f</div></div>
+              <div class="t-row"><div class="t-cell" style="flex:0 0 117px">+4.550</div><div class="t-cell" style="flex:0 0 148px">exit</div><div class="t-cell">code 0 · 4.61s wall</div><div class="t-cell" style="flex:0 0 102px">pol-a91f</div></div>
+            </div>
+            <div style="padding:12px 20px;border-top:1px solid #EDE7DC">
+              <span class="note-line">Events are append-only; each carries policy_digest + prev_hash.</span>
+            </div>
+          </div>
+
+          <!-- evidence -->
+          <div style="flex:1;display:flex;flex-direction:column;gap:16px">
+            <div class="evidence-card">
+              <div class="e-title">EVENT +0.233 — SECCOMP-DENY</div>
+              <pre>{
+  "ts": "+0.233",
+  "exec": "exec-9f2",
+  "event": "seccomp_deny",
+  "syscall": "ptrace",
+  "errno": "EACCES",
+  "policy_digest": "pol-a91f",
+  "prev_hash": "0x81be…c4"
+}</pre>
+              <p class="e-note">The workload attempted a privileged syscall; the default-deny profile refused it. Denials are counted, not fatal.</p>
+              <div class="e-actions">
+                <span class="btn">policy-export</span>
+                <span class="btn">seccomp-export</span>
+              </div>
+            </div>
+            <div class="card" style="padding:14px 18px">
+              <div class="panel-label" style="padding-bottom:8px">CHAIN — HASH LINKS</div>
+              <div class="kv-rows">
+                <div class="kv-row"><span class="k">head</span><span class="v" style="font-size:10px">sha256:77ae…10</span></div>
+                <div class="kv-row"><span class="k">verified</span><span class="v" style="color:var(--color-patina);font-size:10px">1,204 / 1,204</span></div>
+                <div class="kv-row"><span class="k">signer</span><span class="v" style="font-size:10px">host key · r5-metal-03</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 05.12 BENCH & DIAGNOSTICS ============ -->
+    <section class="view" id="view-bench">
+      <header class="console-head">
+        <div>
+          <div class="console-crumb">HOST / bench + doctor</div>
+          <div class="console-title">Host benchmarks &amp; diagnostics</div>
+        </div>
+        <div class="console-actions">
+          <span class="chip">host: ci-runner-03 · kernel 6.8</span>
+          <span class="btn btn-ghost">boxlet doctor</span>
+          <span class="btn btn-solid">bench run ▶</span>
+        </div>
+      </header>
+      <div class="console-body" style="flex-direction:row;gap:24px;align-items:flex-start">
+        <div class="card" style="flex:1.15;padding:0">
+          <div style="padding:12px 20px;border-bottom:1px solid #EDE7DC"><span class="panel-label" style="padding:0">BENCH — spawn latency (n=512, illustrative)</span></div>
+          <div class="c-table" style="border:none">
+            <div class="t-head">
+              <div class="t-cell" style="flex:0 0 203px">OP</div>
+              <div class="t-cell" style="flex:0 0 115px">P50</div>
+              <div class="t-cell" style="flex:0 0 115px">P95</div>
+              <div class="t-cell" style="flex:0 0 150px">vs TARGET</div>
+            </div>
+            <div class="t-row"><div class="t-cell" style="flex:0 0 203px">spawn+policy</div><div class="t-cell" style="flex:0 0 115px">18ms</div><div class="t-cell" style="flex:0 0 115px">34ms</div><div class="t-cell" style="flex:0 0 150px;color:var(--color-patina)">≤50ms ✓</div></div>
+            <div class="t-row"><div class="t-cell" style="flex:0 0 203px">snapshot write</div><div class="t-cell" style="flex:0 0 115px">96ms</div><div class="t-cell" style="flex:0 0 115px">141ms</div><div class="t-cell" style="flex:0 0 150px;color:var(--color-patina)">≤200ms ✓</div></div>
+            <div class="t-row"><div class="t-cell" style="flex:0 0 203px">rollback</div><div class="t-cell" style="flex:0 0 115px">61ms</div><div class="t-cell" style="flex:0 0 115px">88ms</div><div class="t-cell" style="flex:0 0 150px;color:var(--color-patina)">≤150ms ✓</div></div>
+            <div class="t-row"><div class="t-cell" style="flex:0 0 203px">parallel×8 spawn</div><div class="t-cell" style="flex:0 0 115px">52ms</div><div class="t-cell" style="flex:0 0 115px">118ms</div><div class="t-cell" style="flex:0 0 150px;color:var(--color-violated)">≤90ms ✗</div></div>
+          </div>
+          <div style="padding:14px 20px;border-top:1px solid #EDE7DC;display:flex;gap:12px">
+            <span class="tag" style="font-family:var(--font-mono);font-size:10px;font-weight:600;letter-spacing:.1em;color:var(--color-degraded);flex-shrink:0;padding-top:2px">NOTE</span>
+            <p style="font-size:12.5px;line-height:150%;color:#3D372C">parallel×8 p95 exceeds the 90ms target on this host — contention on overlay upper writes.</p>
+          </div>
+          <div style="padding:0 20px 14px"><span class="note-line">Synthetic figures for design purposes — publish only measured runs.</span></div>
+        </div>
+
+        <div class="card" style="flex:1;padding:0">
+          <div style="padding:12px 20px;border-bottom:1px solid #EDE7DC"><span class="panel-label" style="padding:0">DOCTOR — host preflight</span></div>
+          <div style="padding:8px 20px 14px">
+            <div class="check-row"><span class="check-dot ok"></span><span class="c-label">cgroup v2 mounted (unified)</span><span class="c-value">/sys/fs/cgroup</span></div>
+            <div class="check-row"><span class="check-dot ok"></span><span class="c-label">kernel ≥ 5.15</span><span class="c-value">6.8.12</span></div>
+            <div class="check-row"><span class="check-dot ok"></span><span class="c-label">seccomp cBPF supported</span><span class="c-value">SECCOMP_FILTER</span></div>
+            <div class="check-row"><span class="check-dot ok"></span><span class="c-label">root privileges</span><span class="c-value">uid 0</span></div>
+            <div class="check-row"><span class="check-dot warn"></span><span class="c-label">user namespaces (rootless path)</span><span class="c-value">disabled — see ADR-009</span></div>
+          </div>
+          <div style="padding:12px 20px;border-top:1px solid #EDE7DC;display:flex;gap:8px">
+            <span class="btn" style="padding:5px 10px;font-size:10px">doctor --json</span>
+            <span class="btn" style="padding:5px 10px;font-size:10px">stats</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<script>
+  const views = { policy:'view-policy', workspaces:'view-workspaces', branches:'view-branches', audit:'view-audit', bench:'view-bench' };
+  document.querySelectorAll('.console-nav a[data-target]').forEach(a => {
+    a.addEventListener('click', e => {
+      e.preventDefault();
+      const key = a.dataset.target;
+      document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+      document.getElementById(views[key]).classList.add('active');
+      document.querySelectorAll('.console-nav a').forEach(n => n.classList.remove('active'));
+      a.classList.add('active');
+      history.replaceState(null, '', '#' + key);
+    });
+  });
+  const initial = location.hash.slice(1);
+  if (views[initial]) {
+    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+    document.getElementById(views[initial]).classList.add('active');
+    document.querySelector(`.console-nav a[data-target="${initial}"]`).classList.add('active');
+    document.querySelector('.console-nav a[data-target="policy"]').classList.remove('active');
+  }
+</script>
+
+</body>
+</html>

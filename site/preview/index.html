@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>boxlet — design previews</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="brand.css">
+<style>
+  .gallery { max-width: 1100px; margin: 0 auto; padding: 64px 40px 96px; }
+  .gallery h1 { font-family: var(--font-display); font-size: 40px; font-weight: 700; letter-spacing: -0.03em; margin-bottom: 8px; }
+  .gallery .sub { color: var(--color-slate); margin-bottom: 48px; max-width: 560px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 20px; }
+  .tile {
+    display: block; text-decoration: none; color: inherit;
+    background: var(--color-paper); border: 1px solid var(--color-seam); border-radius: 4px;
+    padding: 24px; transition: border-color .15s;
+  }
+  .tile:hover { border-color: var(--color-rust); }
+  .tile .num { font-family: var(--font-mono); font-size: 11px; letter-spacing: .12em; color: var(--color-rust); margin-bottom: 10px; }
+  .tile .name { font-family: var(--font-display); font-size: 19px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 8px; }
+  .tile .desc { font-size: 13px; color: var(--color-slate); line-height: 150%; }
+  .tile .tag { display: inline-block; margin-top: 14px; font-family: var(--font-mono); font-size: 9.5px; letter-spacing: .1em; color: var(--color-slate); border: 1px solid var(--color-seam); border-radius: 4px; padding: 3px 8px; }
+</style>
+</head>
+<body>
+
+<div class="preview-banner">
+  <span>BOXLET — BRAND PREVIEWS · STATIC MOCKUPS</span>
+  <span><a href="../index.html">← landing page</a></span>
+</div>
+
+<div class="gallery">
+  <h1>Design previews.</h1>
+  <p class="sub">Static HTML reconstructions of the Paper "05 · Applications" artboards, rendered against the boxlet brand tokens. Concepts shown are proposed surfaces — not shipped features.</p>
+
+  <div class="grid">
+    <a class="tile" href="docs.html">
+      <div class="num">05.4</div>
+      <div class="name">Documentation site</div>
+      <div class="desc">docs.boxlet.dev layout — section sidebar, article body, right TOC.</div>
+      <span class="tag">PROPOSED</span>
+    </a>
+    <a class="tile" href="inspector.html">
+      <div class="num">05.6</div>
+      <div class="name">Runtime inspector</div>
+      <div class="desc">Cell list, seam map, resource meters, append-only audit trail.</div>
+      <span class="tag">PROPOSED</span>
+    </a>
+    <a class="tile" href="snapshots.html">
+      <div class="num">05.7</div>
+      <div class="name">Snapshot &amp; rollback</div>
+      <div class="desc">Layer timeline, deterministic diff manifest, promote/rollback actions.</div>
+      <span class="tag">PROPOSED</span>
+    </a>
+    <a class="tile" href="console.html#policy">
+      <div class="num">05.8</div>
+      <div class="name">Console · Policy editor</div>
+      <div class="desc">Requested vs effective execution policy, JSON export.</div>
+      <span class="tag">PROPOSED</span>
+    </a>
+    <a class="tile" href="console.html#workspaces">
+      <div class="num">05.9</div>
+      <div class="name">Console · Workspaces</div>
+      <div class="desc">Snapshot list, selected snapshot detail, branch actions.</div>
+      <span class="tag">PROPOSED</span>
+    </a>
+    <a class="tile" href="console.html#branches">
+      <div class="num">05.10</div>
+      <div class="name">Console · Branches &amp; eval</div>
+      <div class="desc">Parallel cell evaluation table with verdicts and promotion budget.</div>
+      <span class="tag">PROPOSED</span>
+    </a>
+    <a class="tile" href="console.html#audit">
+      <div class="num">05.11</div>
+      <div class="name">Console · Audit</div>
+      <div class="desc">Append-only event timeline, filters, hash-chain evidence card.</div>
+      <span class="tag">PROPOSED</span>
+    </a>
+    <a class="tile" href="console.html#bench">
+      <div class="num">05.12</div>
+      <div class="name">Console · Bench &amp; doctor</div>
+      <div class="desc">Spawn-latency benchmark table and host preflight checks.</div>
+      <span class="tag">PROPOSED</span>
+    </a>
+    <a class="tile" href="community.html">
+      <div class="num">05.3</div>
+      <div class="name">Community templates</div>
+      <div class="desc">Contributing banner, release card, profile badge strip.</div>
+      <span class="tag">PROPOSED</span>
+    </a>
+  </div>
+</div>
+
+</body>
+</html>

@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>boxlet inspect — runtime inspector</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="brand.css">
+</head>
+<body>
+
+<div class="preview-banner">
+  <span>DESIGN PREVIEW — 05.6 RUNTIME INSPECTOR · PROPOSED CONCEPT</span>
+  <span><a href="index.html">← all previews</a></span>
+</div>
+
+<div class="insp-topbar">
+  <div class="insp-brand"><span class="mark">[■]</span> boxlet <span class="mono" style="font-size:11px;color:var(--color-slate);font-weight:400">inspect</span></div>
+  <span class="insp-host">host: r5-metal-03 · kernel 6.8 · cgroup v2</span>
+  <span class="insp-audit">■ audit: streaming</span>
+</div>
+<div class="insp-section">05 · APPLICATIONS — RUNTIME INSPECTOR</div>
+
+<div class="insp-grid">
+  <!-- cell list -->
+  <aside class="insp-cells">
+    <div class="list-label">CELLS — 6 RUNNING</div>
+
+    <div class="insp-cell selected">
+      <div class="row1"><span class="name">cell-7f3a</span><span class="chip" style="padding:1px 7px"><span class="dot dot-verified"></span><span style="font-size:9px">verified</span></span></div>
+      <div class="meta">agent · python3 · 04:12</div>
+    </div>
+    <div class="insp-cell">
+      <div class="row1"><span class="name">cell-7f3b</span><span class="chip" style="padding:1px 7px"><span class="dot dot-verified"></span><span style="font-size:9px">verified</span></span></div>
+      <div class="meta">agent · cargo test · 04:09</div>
+    </div>
+    <div class="insp-cell">
+      <div class="row1"><span class="name">cell-7f3c</span><span class="chip" style="padding:1px 7px"><span class="dot dot-degraded"></span><span style="font-size:9px">degraded</span></span></div>
+      <div class="meta">build · io throttle · 03:58</div>
+    </div>
+    <div class="insp-cell">
+      <div class="row1"><span class="name">cell-7f3d</span><span class="chip" style="padding:1px 7px"><span class="dot dot-violated"></span><span style="font-size:9px">violated</span></span></div>
+      <div class="meta">untrusted · killed · 00:44</div>
+    </div>
+    <div class="insp-cell">
+      <div class="row1"><span class="name">cell-7f3e</span><span class="chip" style="padding:1px 7px"><span class="dot dot-observed"></span><span style="font-size:9px">observed</span></span></div>
+      <div class="meta">microvm · fc shim · 02:31</div>
+    </div>
+
+    <div class="insp-filter">FILTER<br>state • backend • slice</div>
+  </aside>
+
+  <!-- main -->
+  <main class="insp-main">
+    <div class="insp-title-row">
+      <h1 class="insp-title">cell-7f3a — seam map</h1>
+      <div class="insp-actions">
+        <span class="btn">snapshot</span>
+        <span class="btn">diff</span>
+        <span class="btn btn-solid">rollback</span>
+      </div>
+    </div>
+
+    <div class="insp-panels">
+      <!-- seam -->
+      <section class="card insp-seam">
+        <div class="insp-seam-body">
+          <div class="ns-chips">
+            <span class="ns-chip">pid</span>
+            <span class="ns-chip">mnt</span>
+            <span class="ns-chip">uts</span>
+            <span class="ns-chip">ipc</span>
+            <span class="ns-chip">user</span>
+          </div>
+
+          <div style="display:flex;gap:14px;align-items:stretch">
+            <div style="border:1px solid var(--color-ink);border-radius:4px;padding:12px;width:110px;display:flex;flex-direction:column;gap:4px;background:var(--color-paper)">
+              <span style="font-family:var(--font-mono);font-size:9px;letter-spacing:.12em;color:#B0A692">WORKLOAD</span>
+              <span style="font-family:var(--font-mono);font-size:13px;font-weight:600;line-height:1.3">PID 1<br>python3</span>
+            </div>
+            <div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:5px">
+              <div class="seam-bar"><div class="fill" style="width:83%"></div></div>
+              <div class="seam-bar"><div class="fill patina" style="width:1%"></div></div>
+              <div class="seam-counts">
+                <span class="allowed">allowed · 211</span>
+                <span class="denied">denied · 3</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="seam-tags">
+            <span class="seam-tag">/workspace rw</span>
+            <span class="seam-tag">stdout bounded</span>
+            <span class="seam-tag">net: none</span>
+          </div>
+          <div style="font-family:var(--font-mono);font-size:9px;letter-spacing:.12em;color:#B0A692">SEAM — NAMESPACES</div>
+        </div>
+      </section>
+
+      <!-- meters -->
+      <section class="insp-meters">
+        <div class="card" style="padding:16px 18px">
+          <div class="m-label"><span>MEMORY</span><span class="m-value">387 / 512 MiB</span></div>
+          <div class="bar rust"><div style="width:76%"></div></div>
+        </div>
+        <div class="card" style="padding:16px 18px">
+          <div class="m-label"><span>CPU</span><span class="m-value">1.31 / 2.00</span></div>
+          <div class="bar"><div style="width:66%"></div></div>
+        </div>
+        <div class="card" style="padding:16px 18px">
+          <div class="m-label"><span>PIDS</span><span class="m-value">23 / 128</span></div>
+          <div class="bar"><div style="width:18%"></div></div>
+        </div>
+        <div class="card" style="padding:14px 18px;display:flex;justify-content:space-between;align-items:center">
+          <span style="font-family:var(--font-mono);font-size:10px;letter-spacing:.12em;color:var(--color-slate)">SECCOMP DENIES</span>
+          <span style="font-family:var(--font-display);font-size:20px;font-weight:700;color:var(--color-violated)">3</span>
+        </div>
+      </section>
+    </div>
+
+    <!-- audit trail -->
+    <section class="card insp-audit">
+      <div class="audit-head">AUDIT TRAIL — APPEND-ONLY</div>
+      <div class="audit-row"><span class="ts">04:12:07</span><span class="ev"><span class="verb">spawn</span> · cell-7f3a · uid 1000 → 65534</span></div>
+      <div class="audit-row"><span class="ts">04:12:07</span><span class="ev"><span class="ok">pivot_root</span> ok · overlay upper=tmpfs</span></div>
+      <div class="audit-row"><span class="ts">04:12:07</span><span class="ev"><span class="ok">seccomp</span> loaded · 214 rules · fail-closed</span></div>
+      <div class="audit-row"><span class="ts">04:12:11</span><span class="ev"><span class="deny">deny</span> · ptrace(0) · EACCES · counted</span></div>
+      <div class="audit-row"><span class="ts">04:13:44</span><span class="ev"><span class="verb">write</span> · /workspace/plan.json · 4.2 KiB</span></div>
+    </section>
+  </main>
+</div>
+
+</body>
+</html>
