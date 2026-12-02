@@ -27,7 +27,7 @@ jobs:
         run: ./scripts/demo-v1.sh ./target/debug/boxlet
 
   firecracker-spike:
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-8
     needs: test
     steps:
       - uses: actions/checkout@v4
