@@ -387,6 +387,22 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Pull an OCI image from a registry into a local OCI Image Layout directory.
+    #[cfg(feature = "pull")]
+    Pull {
+        /// Image reference: `[registry/][namespace/]repo[:tag|@sha256:digest]`.
+        /// Docker Hub short names (e.g. `alpine`) are supported; default tag `latest`.
+        image: String,
+        /// Output OCI Image Layout directory (`oci-layout`, `index.json`, `blobs/sha256/`).
+        #[arg(long)]
+        out: PathBuf,
+        /// Additionally unpack the pulled layers into this rootfs directory.
+        #[arg(long)]
+        unpack: Option<PathBuf>,
+        /// Emit the `PullReport` as JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Generate a validated Firecracker or `libkrun` microVM configuration from an OCI bundle.
     MicrovmConfig {
         /// VMM driver target (`firecracker` or `libkrun`).
@@ -676,6 +692,31 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                     report.layer_count,
                     report.total_bytes,
                     report.index_digest
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        #[cfg(feature = "pull")]
+        Commands::Pull {
+            image,
+            out,
+            unpack,
+            json,
+        } => {
+            let report = boxlet::pull_image(&image, &out)?;
+            if let Some(rootfs) = unpack {
+                boxlet::unpack_oci_image_layout(&out, &rootfs)?;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "pulled image={} layout={} manifest={} layers={} bytes={}",
+                    report.image,
+                    report.layout_dir.display(),
+                    report.manifest_digest,
+                    report.layer_count,
+                    report.total_bytes
                 );
             }
             Ok(ExitCode::SUCCESS)

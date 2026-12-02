@@ -10,12 +10,21 @@ readme = "README.md"
 keywords = ["containers", "oci", "sandbox", "linux", "agents"]
 categories = ["command-line-utilities", "os::linux-apis", "virtualization"]
 
+[features]
+default = ["pull"]
+# Registry pull support (ureq/rustls). Disable for minimal builds such as the
+# static musl `boxlet-agent` guest binary.
+pull = ["dep:ureq", "dep:flate2"]
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 oci-spec = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 thiserror = "2"
+flate2 = { version = "1", optional = true }
+ureq = { version = "2", features = ["json"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 caps = "0.5"

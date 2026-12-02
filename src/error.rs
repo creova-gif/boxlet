@@ -86,6 +86,14 @@ pub enum BoxletError {
         reason: String,
     },
 
+    /// OCI registry pull failure: network, authentication, manifest resolution,
+    /// or blob digest verification.
+    #[error("registry error: {reason}")]
+    Registry {
+        /// Actionable description of the registry failure.
+        reason: String,
+    },
+
     /// Filesystem or lock error in the container state store.
     #[error("state store I/O error at '{path}': {source}")]
     StateStore {

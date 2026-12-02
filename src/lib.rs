@@ -15,6 +15,8 @@ pub(crate) mod linux;
 pub mod microvm;
 pub mod oci;
 pub mod policy;
+#[cfg(feature = "pull")]
+pub mod registry;
 pub mod rootfsimg;
 pub mod snapshot;
 pub mod traits;
@@ -42,6 +44,8 @@ pub use policy::{
     build_default_seccomp_profile, load_seccomp_profile, BindMountSpec, IoMaxRule, PsiMetrics,
     TmpfsMountSpec,
 };
+#[cfg(feature = "pull")]
+pub use registry::{parse_image_ref, pull_image, ImageRef, PullReport};
 pub use rootfsimg::{build_ext4_image, inject_guest_agent, prepare_guest_rootfs};
 #[cfg(target_os = "linux")]
 pub use vsock::VsockStream;

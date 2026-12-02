@@ -63,7 +63,7 @@ jobs:
           ls -lh /opt/boxlet/vmlinux
       - name: Build static musl guest agent
         if: steps.kvm.outputs.available == 'true'
-        run: cargo build --release --bin boxlet-agent --target x86_64-unknown-linux-musl
+        run: cargo build --release --no-default-features --bin boxlet-agent --target x86_64-unknown-linux-musl
       - name: Load vhost_vsock host module
         if: steps.kvm.outputs.available == 'true'
         run: sudo modprobe vhost_vsock

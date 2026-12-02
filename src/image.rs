@@ -8,6 +8,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::error::{BoxletError, Result};
 use crate::snapshot::{EntryKind, TreeManifest};
@@ -59,12 +60,14 @@ pub struct RootfsArchiveReport {
 pub struct OciLayerDescriptor {
     /// OCI layer media type (`application/vnd.oci.image.layer.v1.tar`).
     pub media_type: String,
-    /// Hex-encoded 64-bit FNV-1a digest (`fnv1a64:<16-hex-digits>`).
+    /// Hex-encoded SHA-256 digest (`sha256:<64-hex-digits>`).
     pub digest: String,
     /// Archive file size in bytes.
     pub size: u64,
-    /// Number of filesystem entries in the layer archive.
-    pub entry_count: usize,
+    /// Number of filesystem entries in the layer archive (`None` for registry-pulled
+    /// layers whose manifests do not record entry counts).
+    #[serde(default)]
+    pub entry_count: Option<usize>,
 }
 
 /// Summary returned by [`pack_oci_image_layout`] and [`unpack_oci_image_layout`].
@@ -78,7 +81,7 @@ pub struct OciImageLayoutReport {
     pub layer_count: usize,
     /// Ordered layer descriptors (base layer first, upper layers after).
     pub layers: Vec<OciLayerDescriptor>,
-    /// Deterministic 64-bit FNV-1a digest of `index.json` (`fnv1a64:<16-hex-digits>`).
+    /// SHA-256 digest of `index.json` (`sha256:<64-hex-digits>`).
     pub index_digest: String,
     /// Sum of all layer `.tar` blob sizes in bytes.
     pub total_bytes: u64,
@@ -91,11 +94,45 @@ struct OciLayoutFile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct OciIndexFile {
+pub(crate) struct OciIndexFile {
     #[serde(rename = "schemaVersion")]
-    schema_version: u32,
-    tag: String,
-    layers: Vec<OciLayerDescriptor>,
+    pub(crate) schema_version: u32,
+    pub(crate) tag: String,
+    pub(crate) layers: Vec<OciLayerDescriptor>,
+}
+
+/// Writes `<layout_dir>/oci-layout` and `<layout_dir>/index.json` for an
+/// already-populated `blobs/sha256/` directory. Returns the index digest.
+/// Used by `boxlet pull`, which stores registry blobs directly rather than
+/// re-tarring layer directories.
+pub fn write_oci_index(
+    layout_dir: &Path,
+    tag: &str,
+    layers: &[OciLayerDescriptor],
+) -> Result<String> {
+    let oci_layout_path = layout_dir.join("oci-layout");
+    fs::write(
+        &oci_layout_path,
+        format!("{{\"imageLayoutVersion\":\"{OCI_IMAGE_LAYOUT_VERSION}\"}}\n"),
+    )
+    .map_err(|source| BoxletError::StateStore {
+        path: oci_layout_path,
+        source,
+    })?;
+
+    let index_file = OciIndexFile {
+        schema_version: 2,
+        tag: tag.to_string(),
+        layers: layers.to_vec(),
+    };
+    let mut index_bytes = serde_json::to_vec_pretty(&index_file)?;
+    index_bytes.push(b'\n');
+    let index_path = layout_dir.join("index.json");
+    fs::write(&index_path, &index_bytes).map_err(|source| BoxletError::StateStore {
+        path: index_path,
+        source,
+    })?;
+    Ok(format!("sha256:{}", sha256_hex(&index_bytes)))
 }
 
 /// Streaming writer wrapper that computes a 64-bit FNV-1a digest over all written bytes.
@@ -586,7 +623,7 @@ pub fn import_rootfs_tar(archive_path: &Path, target_rootfs: &Path) -> Result<Ro
 /// Packs an ordered slice of layer directories (`layer_dirs`, base layer first) into a
 /// deterministic OCI Image Layout directory (`layout_dir`) tagged with `tag`.
 ///
-/// Writes `<layout_dir>/oci-layout`, `<layout_dir>/blobs/fnv1a64/<hex>.tar` for each layer,
+/// Writes `<layout_dir>/oci-layout`, `<layout_dir>/blobs/sha256/<hex>` for each layer,
 /// and `<layout_dir>/index.json` referencing all layer descriptors in application order.
 pub fn pack_oci_image_layout(
     layer_dirs: &[PathBuf],
@@ -618,7 +655,7 @@ pub fn pack_oci_image_layout(
         ensure_dir_not_inside_rootfs(layer_dir, layout_dir)?;
     }
 
-    let blobs_dir = layout_dir.join("blobs").join("fnv1a64");
+    let blobs_dir = layout_dir.join("blobs").join("sha256");
     fs::create_dir_all(&blobs_dir).map_err(|source| BoxletError::StateStore {
         path: blobs_dir.clone(),
         source,
@@ -640,8 +677,8 @@ pub fn pack_oci_image_layout(
     for (idx, layer_dir) in layer_dirs.iter().enumerate() {
         let stage_blob = blobs_dir.join(format!(".stage-layer-{idx}-{}.tar", std::process::id()));
         let export_report = export_rootfs_tar(layer_dir, &stage_blob)?;
-        let hex_digest = format!("{:016x}", export_report.archive_fnv1a64);
-        let final_blob = blobs_dir.join(format!("{hex_digest}.tar"));
+        let hex_digest = sha256_file_hex(&stage_blob)?;
+        let final_blob = blobs_dir.join(&hex_digest);
 
         if let Err(source) = fs::rename(&stage_blob, &final_blob) {
             let _ = fs::remove_file(&stage_blob);
@@ -661,9 +698,9 @@ pub fn pack_oci_image_layout(
 
         layers.push(OciLayerDescriptor {
             media_type: OCI_LAYER_TAR_MEDIA_TYPE.to_string(),
-            digest: format!("fnv1a64:{hex_digest}"),
+            digest: format!("sha256:{hex_digest}"),
             size,
-            entry_count: export_report.entry_count,
+            entry_count: Some(export_report.entry_count),
         });
     }
 
@@ -681,7 +718,7 @@ pub fn pack_oci_image_layout(
         source,
     })?;
 
-    let index_digest = format!("fnv1a64:{:016x}", fnv1a64_bytes(&index_bytes));
+    let index_digest = format!("sha256:{}", sha256_hex(&index_bytes));
 
     Ok(OciImageLayoutReport {
         layout_dir: layout_dir.to_path_buf(),
@@ -694,7 +731,7 @@ pub fn pack_oci_image_layout(
 }
 
 /// Unpacks a multi-layer OCI Image Layout directory (`layout_dir`) sequentially into
-/// `target_rootfs`, verifying every layer blob's 64-bit FNV-1a digest and applying
+/// `target_rootfs`, verifying every layer blob's SHA-256 digest and applying
 /// OCI whiteout markers (`.wh.<name>` and `.wh..wh..opq`) across layers.
 pub fn unpack_oci_image_layout(
     layout_dir: &Path,
@@ -732,7 +769,7 @@ pub fn unpack_oci_image_layout(
         path: index_path.clone(),
         source,
     })?;
-    let index_digest = format!("fnv1a64:{:016x}", fnv1a64_bytes(&index_bytes));
+    let index_digest = format!("sha256:{}", sha256_hex(&index_bytes));
     let index_file: OciIndexFile =
         serde_json::from_slice(&index_bytes).map_err(|err| BoxletError::StateStore {
             path: index_path.clone(),
@@ -764,7 +801,7 @@ pub fn unpack_oci_image_layout(
         });
     }
 
-    let blobs_dir = layout_dir.join("blobs").join("fnv1a64");
+    let blobs_dir = layout_dir.join("blobs").join("sha256");
     let mut total_bytes: u64 = 0;
 
     for desc in &index_file.layers {
@@ -783,31 +820,31 @@ pub fn unpack_oci_image_layout(
 
         let hex_digest =
             desc.digest
-                .strip_prefix("fnv1a64:")
+                .strip_prefix("sha256:")
                 .ok_or_else(|| BoxletError::StateStore {
                     path: index_path.clone(),
                     source: std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
                         format!(
-                            "invalid OCI layer digest '{}': must start with 'fnv1a64:'",
+                            "invalid OCI layer digest '{}': must start with 'sha256:'",
                             desc.digest
                         ),
                     ),
                 })?;
-        if hex_digest.len() != 16 || !hex_digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if hex_digest.len() != 64 || !hex_digest.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(BoxletError::StateStore {
                 path: index_path,
                 source: std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     format!(
-                        "invalid OCI layer digest '{}': expected 16 hexadecimal characters",
+                        "invalid OCI layer digest '{}': expected 64 hexadecimal characters",
                         desc.digest
                     ),
                 ),
             });
         }
 
-        let blob_path = blobs_dir.join(format!("{hex_digest}.tar"));
+        let blob_path = blobs_dir.join(hex_digest);
         let blob_meta = fs::metadata(&blob_path).map_err(|source| BoxletError::StateStore {
             path: blob_path.clone(),
             source,
@@ -827,8 +864,7 @@ pub fn unpack_oci_image_layout(
             });
         }
 
-        let import_report = import_rootfs_tar(&blob_path, target_rootfs)?;
-        let actual_digest = format!("fnv1a64:{:016x}", import_report.archive_fnv1a64);
+        let actual_digest = format!("sha256:{}", sha256_file_hex(&blob_path)?);
         if actual_digest != desc.digest {
             return Err(BoxletError::StateStore {
                 path: blob_path,
@@ -841,17 +877,21 @@ pub fn unpack_oci_image_layout(
                 ),
             });
         }
-        if import_report.entry_count != desc.entry_count {
-            return Err(BoxletError::StateStore {
-                path: blob_path,
-                source: std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!(
-                        "OCI layer entry_count mismatch for '{}': expected {}, unpacked {}",
-                        desc.digest, desc.entry_count, import_report.entry_count
+
+        let import_report = import_rootfs_tar(&blob_path, target_rootfs)?;
+        if let Some(expected_count) = desc.entry_count {
+            if import_report.entry_count != expected_count {
+                return Err(BoxletError::StateStore {
+                    path: blob_path,
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!(
+                            "OCI layer entry_count mismatch for '{}': expected {}, unpacked {}",
+                            desc.digest, expected_count, import_report.entry_count
+                        ),
                     ),
-                ),
-            });
+                });
+            }
         }
 
         total_bytes = total_bytes.saturating_add(desc.size);
@@ -867,13 +907,42 @@ pub fn unpack_oci_image_layout(
     })
 }
 
-fn fnv1a64_bytes(bytes: &[u8]) -> u64 {
-    let mut hash = FNV1A_64_OFFSET_BASIS;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(FNV1A_64_PRIME);
+/// Hex-encoded SHA-256 digest of an in-memory byte slice.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex_lower(&Sha256::digest(bytes))
+}
+
+/// Hex-encoded SHA-256 digest of a file's contents.
+pub fn sha256_file_hex(path: &Path) -> Result<String> {
+    let mut file = File::open(path).map_err(|source| BoxletError::StateStore {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|source| BoxletError::StateStore {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
     }
-    hash
+    Ok(hex_lower(&hasher.finalize()))
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 fn ensure_dir_not_inside_rootfs(rootfs_dir: &Path, target_dir: &Path) -> Result<()> {
@@ -1737,7 +1806,7 @@ mod tests {
         assert_eq!(pack_report.tag, "boxlet/app:v7");
         assert_eq!(pack_report.layer_count, 2);
         assert_eq!(pack_report.layers.len(), 2);
-        assert!(pack_report.index_digest.starts_with("fnv1a64:"));
+        assert!(pack_report.index_digest.starts_with("sha256:"));
         assert!(layout_dir.join("oci-layout").is_file());
         assert!(layout_dir.join("index.json").is_file());
 
@@ -1789,12 +1858,9 @@ mod tests {
         let report = pack_oci_image_layout(&[layer0], &layout_dir, "boxlet/tamper-test:v1")?;
         let hex = report.layers[0]
             .digest
-            .strip_prefix("fnv1a64:")
+            .strip_prefix("sha256:")
             .unwrap_or("");
-        let blob_path = layout_dir
-            .join("blobs")
-            .join("fnv1a64")
-            .join(format!("{hex}.tar"));
+        let blob_path = layout_dir.join("blobs").join("sha256").join(hex);
 
         // Corrupt a single payload byte inside the 512-byte data block (after the first 512-byte dir
         // header and second 512-byte file header) while keeping the archive size identical.
