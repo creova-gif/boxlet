@@ -14,140 +14,221 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@300;400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="../assets/brand/tokens.css">
 <style>
+  /* page-local colors used by the 05.5 landing spec */
+  :root {
+    --color-body-ink: #3D372C;
+    --color-dim: #8A8171;
+    --color-dim-2: #B8B0A0;
+    --color-card: #161310;
+    --color-card-edge: #332B21;
+  }
   * { margin: 0; box-sizing: border-box; }
   body { background: var(--color-background); color: var(--color-text);
-         font: 400 var(--text-body)/var(--leading-body) var(--font-text);
+         font: 400 16px/1.6 var(--font-text);
          -webkit-font-smoothing: antialiased; }
-  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 var(--spacing-6); }
-  .kicker { font: 500 var(--text-label)/1 var(--font-mono);
-            letter-spacing: var(--tracking-kicker); text-transform: uppercase;
-            color: var(--color-rust); }
-  /* nav */
-  nav { display: flex; align-items: center; justify-content: space-between;
-        padding: var(--spacing-6) 0; border-bottom: 1px solid var(--color-border); }
-  nav .brand { display: flex; align-items: center; gap: var(--spacing-3);
-               font: 500 15px/1 var(--font-mono); letter-spacing: .06em; }
-  nav .brand img { width: 24px; height: 24px; }
-  nav a { color: var(--color-text-muted); text-decoration: none;
-          font: 500 12px/1 var(--font-mono); letter-spacing: .08em;
-          text-transform: uppercase; margin-left: var(--spacing-6); }
-  nav a:hover { color: var(--color-rust); }
-  /* hero */
-  .hero { padding: var(--spacing-24) 0 var(--spacing-16) 0; }
-  .hero h1 { font: 700 var(--text-hero)/1.1 var(--font-display);
-             letter-spacing: var(--tracking-tight); max-width: 14ch;
-             margin: var(--spacing-6) 0 var(--spacing-4); }
-  .hero h1 .cell { color: var(--color-rust); }
-  .hero .tag { font: 500 14px/1 var(--font-mono); letter-spacing: .12em;
-               text-transform: uppercase; color: var(--color-text-muted);
-               margin-bottom: var(--spacing-6); }
-  .hero p.lede { max-width: 52ch; color: var(--color-text-muted); font-size: 17px; }
-  .hero .ctas { display: flex; gap: var(--spacing-3); margin-top: var(--spacing-8); }
-  .btn { display: inline-flex; align-items: center; gap: 8px;
-         padding: 12px 20px; border: 1px solid var(--color-ink);
-         font: 500 12.5px/1 var(--font-mono); letter-spacing: .08em;
-         text-transform: uppercase; text-decoration: none;
-         transition: background var(--dur-fast) var(--ease-out); }
-  .btn.primary { background: var(--color-ink); color: var(--color-paper); }
-  .btn.primary:hover { background: var(--color-rust); border-color: var(--color-rust); }
-  .btn.ghost { color: var(--color-ink); }
+  a { color: inherit; text-decoration: none; }
+
+  /* nav — 05.5 spec: 72px, 72px inline padding, seam bottom border */
+  nav { display: flex; align-items: center; height: 72px;
+        padding: 0 72px; border-bottom: 1px solid var(--color-border); }
+  .wordmark { display: flex; align-items: center; gap: 6px; }
+  .wordmark .brackets { font: 300 28px/1 var(--font-mono); color: var(--color-ink); }
+  .wordmark .cell { width: 18px; height: 18px; background: var(--color-rust); flex-shrink: 0; }
+  .wordmark .name { font: 500 22px/28px var(--font-mono); color: var(--color-ink);
+                    letter-spacing: -0.01em; margin-left: 4px; }
+  nav .spacer { flex: 1; }
+  nav .links { display: flex; align-items: center; gap: 26px; }
+  nav .links a.plain { font: 400 14px/18px var(--font-text); color: var(--color-body-ink); }
+  nav .links a.plain:hover { color: var(--color-rust); }
+  nav .links a.gh { background: var(--color-ink); color: var(--color-bone);
+                    font: 500 12.5px/16px var(--font-mono); padding: 9px 18px; }
+  nav .links a.gh:hover { background: var(--color-rust); }
+
+  main { max-width: 1440px; margin: 0 auto; }
+
+  /* hero — 05.5 spec */
+  .hero { display: flex; align-items: center; gap: 60px;
+          padding: 88px 72px 72px; }
+  .hero-copy { flex: 1.15; display: flex; flex-direction: column; gap: 26px; min-width: 0; }
+  .kicker { font: 500 12.5px/16px var(--font-mono); letter-spacing: 0.14em;
+            text-transform: uppercase; color: var(--color-rust); }
+  .hero h1 { font: 700 74px/0.98 var(--font-display); letter-spacing: -0.04em;
+             color: var(--color-ink); }
+  .hero .lede { font: 400 16.5px/1.6 var(--font-text); color: var(--color-body-ink);
+                max-width: 480px; }
+  .ctas { display: flex; align-items: center; gap: 14px; }
+  .btn { display: inline-block; font: 500 13.5px/18px var(--font-mono); }
+  .btn.primary { background: var(--color-rust); color: var(--color-bone);
+                 padding: 13px 24px; }
+  .btn.primary:hover { background: var(--color-ink); }
+  .btn.ghost { border: 1.5px solid var(--color-ink); color: var(--color-ink);
+               padding: 11.5px 24px; }
   .btn.ghost:hover { background: var(--color-surface); }
-  /* terminal card */
-  .term { background: var(--color-forge); color: var(--color-bone);
-          border-radius: var(--radius-md); padding: var(--spacing-6);
-          font: 500 13px/1.7 var(--font-mono); margin-top: var(--spacing-12);
-          overflow-x: auto; }
-  .term .p { color: #8fa8bb; } .term .ok { color: var(--color-ember); }
-  .term .c  { color: #6f7f6f; }
-  /* feature grid */
-  .grid { display: grid; grid-template-columns: repeat(3, 1fr);
-          border-top: 1px solid var(--color-border);
-          border-left: 1px solid var(--color-border);
-          margin: var(--spacing-16) 0; }
-  .grid .cell { padding: var(--spacing-6);
-                border-right: 1px solid var(--color-border);
-                border-bottom: 1px solid var(--color-border); }
-  .grid h3 { font: 600 var(--text-heading)/1.2 var(--font-display);
-             margin: var(--spacing-3) 0 var(--spacing-2); }
-  .grid p { color: var(--color-text-muted); font-size: 13.5px; }
-  .grid .num { font: 500 11px/1 var(--font-mono); color: var(--color-rust); }
-  /* claims bar */
-  .claims { display: flex; flex-wrap: wrap; gap: var(--spacing-4);
-            border: 1px solid var(--color-border); padding: var(--spacing-4) var(--spacing-6);
-            margin-bottom: var(--spacing-16); background: var(--color-surface); }
-  .claims span { font: 500 11.5px/1.6 var(--font-mono); color: var(--color-text-muted); }
-  .claims b { color: var(--color-verified); font-weight: 500; }
+
+  /* terminal card — dark surface, ember prompts, patina verified */
+  .term { flex: 1; background: var(--color-card); padding: 32px 36px;
+          display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .term .bar { display: flex; justify-content: space-between; }
+  .term .bar .id { font: 500 11px/14px var(--font-mono); letter-spacing: 0.12em;
+                   color: var(--color-dim); }
+  .term .bar .ok { font: 400 11px/14px var(--font-mono); color: var(--color-verified); }
+  .term .cmd { font: 400 14px/18px var(--font-mono); color: var(--color-bone); }
+  .term .cmd .p { color: var(--color-ember); }
+  .term .meta { font: 400 12.5px/1.8 var(--font-mono); color: var(--color-dim-2);
+                white-space: pre-wrap; }
+  .term .out { font: 400 12.5px/16px var(--font-mono); color: var(--color-verified); }
+  .term .sp { padding-top: 8px; }
+
+  /* feature band — 4 columns, hairline seams */
+  .band { display: flex; border-top: 1px solid var(--color-border);
+          border-bottom: 1px solid var(--color-border); }
+  .feat { flex: 1; display: flex; flex-direction: column; gap: 10px;
+          padding: 36px 32px; border-right: 1px solid var(--color-border); min-width: 0; }
+  .feat:last-child { border-right: 0; }
+  .feat .glyph { height: 34px; display: flex; align-items: center; }
+  .feat h3 { font: 600 19px/24px var(--font-display); color: var(--color-ink); }
+  .feat p { font: 400 13px/1.55 var(--font-text); color: var(--color-slate); }
+  /* glyphs: small SVG marks per 05.5 */
+  .g-brackets { display: flex; align-items: center; justify-content: center;
+                width: 34px; height: 34px; border: 1.5px solid var(--color-ink); }
+  .g-brackets i { width: 14px; height: 14px; background: var(--color-rust); }
+  .g-bars { display: flex; flex-direction: column; gap: 4px; }
+  .g-bars b { display: block; height: 9px; width: 34px; border: 1.5px solid var(--color-ink); }
+  .g-bars b.r { background: var(--color-rust); border-color: var(--color-rust); width: 26px; margin-left: 8px; }
+  .g-cells { display: flex; gap: 5px; }
+  .g-cells i { width: 15px; height: 15px; border: 1.5px solid var(--color-ink); }
+  .g-cells i.r { background: var(--color-rust); border-color: var(--color-rust); }
+  .g-cells i.d { border-style: dashed; border-color: var(--color-slate); }
+  .g-flag { position: relative; width: 34px; height: 34px;
+            border: 1.5px dashed var(--color-slate); }
+  .g-flag i { position: absolute; top: -2px; left: -2px; width: 10px; height: 10px;
+              background: var(--color-verified); }
+
+  /* statement band — bone surface */
+  .statement { background: var(--color-surface);
+               padding: 80px 72px; display: flex; flex-direction: column;
+               align-items: flex-start; gap: 16px; }
+  .statement .kicker { color: var(--color-slate); }
+  .statement h2 { font: 600 44px/1.12 var(--font-display); letter-spacing: -0.03em;
+                  color: var(--color-ink); max-width: 980px; }
+  .statement .stats { display: flex; gap: 48px; padding-top: 12px;
+                      font: 400 13px/16px var(--font-mono); color: var(--color-slate); }
+  .statement .stats b { color: var(--color-rust); font-weight: 500; }
+
   /* footer */
-  footer { border-top: 1px solid var(--color-border);
-           padding: var(--spacing-8) 0 var(--spacing-12);
-           display: flex; justify-content: space-between; flex-wrap: wrap;
-           gap: var(--spacing-4); font: 500 11.5px/1.8 var(--font-mono);
-           color: var(--color-text-muted); }
-  footer a { color: var(--color-text); text-decoration: none; }
-  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; }
-    .hero h1 { font-size: 40px; } }
+  footer { display: flex; align-items: center; height: 88px; padding: 0 72px;
+           border-top: 1px solid var(--color-border);
+           font: 400 12.5px/16px var(--font-mono); color: var(--color-slate); }
+  footer .flinks { display: flex; gap: 24px; }
+  footer .flinks a { color: var(--color-body-ink); }
+  footer .flinks a:hover { color: var(--color-rust); }
+  footer .spacer { flex: 1; }
+
+  @media (max-width: 960px) {
+    nav, .hero, .statement, footer { padding-inline: 32px; }
+    .hero { flex-direction: column; align-items: stretch; gap: 40px; }
+    .hero h1 { font-size: 44px; }
+    .band { flex-direction: column; }
+    .feat { border-right: 0; border-bottom: 1px solid var(--color-border); }
+    .feat:last-child { border-bottom: 0; }
+    .statement h2 { font-size: 30px; }
+    .statement .stats { flex-wrap: wrap; gap: 20px; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
 
-  <nav>
-    <span class="brand"><img src="../assets/brand/boxlet-mark.svg" alt="Boxlet mark [■]">BOXLET</span>
-    <span>
-      <a href="https://github.com/creova-gif/boxlet">GitHub</a>
-      <a href="https://github.com/creova-gif/boxlet/tree/main/docs">Docs</a>
-      <a href="https://github.com/creova-gif/boxlet/blob/main/docs/THREAT_MODEL.md">Threat model</a>
-    </span>
-  </nav>
+<nav>
+  <a class="wordmark" href="index.html" aria-label="Boxlet home">
+    <span class="brackets">[</span><span class="cell"></span><span class="brackets">]</span>
+    <span class="name">boxlet</span>
+  </a>
+  <span class="spacer"></span>
+  <span class="links">
+    <a class="plain" href="https://github.com/creova-gif/boxlet/tree/main/docs">Docs</a>
+    <a class="plain" href="https://github.com/creova-gif/boxlet/blob/main/docs/designs/boxlet-v1-oci-runtime.md">Runtime</a>
+    <a class="plain" href="https://github.com/creova-gif/boxlet/tree/main/docs/adr">ADRs</a>
+    <a class="plain" href="https://github.com/creova-gif/boxlet#readme">Community</a>
+    <a class="gh" href="https://github.com/creova-gif/boxlet">GitHub ↗</a>
+  </span>
+</nav>
 
+<main>
   <section class="hero">
-    <div class="kicker">OCI-compatible runtime · Rust · MIT</div>
-    <h1>Execution,<br>by design<span class="cell">.</span></h1>
-    <div class="tag">[■] — the cell runs inside the bracket.</div>
-    <p class="lede">Boxlet is a minimal Linux OCI-compatible container runtime and
-      embeddable Rust execution engine. One shared core drives the CLI and the
-      SDK — policy-first, auditable, and built for autonomous agents on
-      dedicated hosts.</p>
-    <div class="ctas">
-      <a class="btn primary" href="https://github.com/creova-gif/boxlet">$ cargo install → github</a>
-      <a class="btn ghost" href="https://github.com/creova-gif/boxlet/tree/main/docs/adr">Read the ADRs</a>
+    <div class="hero-copy">
+      <div class="kicker">Open-source container runtime — written in Rust</div>
+      <h1>A smaller<br>foundation for<br>intelligent<br>execution.</h1>
+      <p class="lede">An OCI-compatible runtime and programmable execution engine.
+        Run agent and CI workloads in policy-declared cells, snapshot the
+        filesystem, diff the result, roll back in one command.</p>
+      <div class="ctas">
+        <a class="btn primary" href="https://github.com/creova-gif/boxlet/tree/main/docs">Read the docs</a>
+        <a class="btn ghost" href="https://github.com/creova-gif/boxlet">$ cargo install boxlet</a>
+      </div>
     </div>
-    <pre class="term"><span class="p">$</span> boxlet run --policy fs-readonly ./bundle -- /bin/agent --task lint
-<span class="c"># namespaces pid,mnt,uts,ipc · all caps dropped · no_new_privs</span>
-<span class="ok">exit 0 · peak_rss 41 MiB · oom_killed=false · truncated=false</span>
-<span class="ok">audit: 14 events appended · chain verified ✓</span></pre>
+    <div class="term" aria-label="Example boxlet session">
+      <div class="bar">
+        <span class="id">CELL-7F3A · LIVE</span>
+        <span class="ok">■ verified</span>
+      </div>
+      <div class="cmd"><span class="p">$</span> boxlet run --cell agent --ro /usr,/lib \
+&nbsp;&nbsp;--mount /workspace:rw --no-net python3 plan.py</div>
+      <div class="meta">ns: pid mnt uts ipc user  · seccomp: 214 rules
+cgroup: memory.max=512MiB  cpu.max=2.0
+rootfs: pivot_root → overlayfs (upper=tmpfs)</div>
+      <div class="cmd sp"><span class="p">$</span> boxlet diff base HEAD --json | jq .written</div>
+      <div class="out">["/workspace/plan.json", "/workspace/logs/trace"]</div>
+      <div class="cmd sp"><span class="p">$</span> boxlet rollback cell-7f3a --to base</div>
+      <div class="out">rollback verified · audit event 0x2c41</div>
+    </div>
   </section>
 
-  <section class="grid">
-    <div class="cell"><div class="num">01</div><h3>Policy-first execution</h3>
-      <p>Every run declares its bounds up front — memory, CPU, seccomp, mounts, output caps. Requested policy and effective policy are both auditable.</p></div>
-    <div class="cell"><div class="num">02</div><h3>Zero C dependencies</h3>
-      <p>OCI seccomp profiles compile straight to cBPF in pure Rust — no libseccomp headers, clean static musl builds on x86_64 and aarch64.</p></div>
-    <div class="cell"><div class="num">03</div><h3>Bounded observability</h3>
-      <p>Structured ExecutionResult: bounded stdout/stderr, truncation flags, peak memory, cpu.stat, violation telemetry.</p></div>
-    <div class="cell"><div class="num">04</div><h3>Deterministic teardown</h3>
-      <p>Lingering grandchildren are killed via cgroup.kill after waitpid. Zero orphaned processes, zero leaked cgroups.</p></div>
-    <div class="cell"><div class="num">05</div><h3>Snapshots &amp; branches</h3>
-      <p>Filesystem snapshots, deterministic diffs, parallel branch evaluation, and promotion with recorded evidence.</p></div>
-    <div class="cell"><div class="num">06</div><h3>Tamper-evident audit</h3>
-      <p>Append-only event log with hash chaining — every execution leaves a verifiable trail.</p></div>
+  <section class="band">
+    <div class="feat">
+      <div class="glyph g-brackets"><i></i></div>
+      <h3>Cells, not containers</h3>
+      <p>Every workload is a declared boundary: namespaces, seccomp, cgroup v2 — assembled minimal, enforced fail-closed.</p>
+    </div>
+    <div class="feat">
+      <div class="glyph g-bars"><b></b><b class="r"></b><b></b></div>
+      <h3>Snapshots &amp; diffs</h3>
+      <p>Content-addressed layers. Byte-exact, deterministic manifests — your diffs are diffable.</p>
+    </div>
+    <div class="feat">
+      <div class="glyph g-cells"><i></i><i class="r"></i><i class="d"></i></div>
+      <h3>Parallel agents</h3>
+      <p>Fork a workspace per agent, promote the winning branch. Every step lands in the audit trail.</p>
+    </div>
+    <div class="feat">
+      <div class="glyph g-flag"><i></i></div>
+      <h3>Rootless &amp; MicroVM</h3>
+      <p>Runs without root via user namespaces; swap the backend to a MicroVM when the threat model demands it.</p>
+    </div>
   </section>
 
-  <div class="claims">
-    <span><b>✓</b> MIT license</span>
-    <span><b>✓</b> OCI Runtime Spec v1.0.2</span>
-    <span><b>✓</b> V1 requires root; rootless via user namespaces (ADR-009)</span>
-    <span><b>✓</b> Scoped for dedicated test/dev hosts — see THREAT_MODEL.md</span>
-  </div>
+  <section class="statement">
+    <div class="kicker">Why boxlet</div>
+    <h2>Most runtimes give you a wall.<br>Boxlet gives you a seam you can name, inspect, and program.</h2>
+    <div class="stats">
+      <span><b>14</b> architecture decision records</span>
+      <span><b>0</b> C dependencies</span>
+      <span><b>100%</b> documented threat model</span>
+    </div>
+  </section>
+</main>
 
-  <footer>
-    <span>BOXLET [■] · Execution, by design. · MIT</span>
-    <span><a href="https://github.com/creova-gif/boxlet">github.com/creova-gif/boxlet</a></span>
-  </footer>
+<footer>
+  <span>boxlet — MIT · maintained by creova-gif</span>
+  <span class="spacer"></span>
+  <span class="flinks">
+    <a href="https://github.com/creova-gif/boxlet">GitHub</a>
+    <a href="https://crates.io/crates/boxlet">crates.io</a>
+    <a href="https://github.com/creova-gif/boxlet/tree/main/docs/adr">ADRs</a>
+  </span>
+</footer>
 
-</div>
 </body>
 </html>

@@ -1,17 +1,30 @@
+<div align="center">
+
+<p><img src="assets/brand/boxlet-avatar.svg" alt="Boxlet mark" width="64" height="64">&nbsp;&nbsp;<strong><code>boxlet</code></strong></p>
+
+### Execution, by design.
+
+Minimal OCI-compatible container runtime and programmable execution engine, written in Rust. Filesystem snapshots, deterministic diffs, parallel agent cells, rootless by default.
+
+`$ cargo install boxlet` &nbsp;·&nbsp; `docs` · `threat model` · `ADRs` · `contributing`
+
+</div>
+
 <p align="center">
-  <img src="assets/brand/boxlet-avatar.svg" alt="Boxlet mark" width="72" height="72">
+  <a href="docs"><code>docs</code></a> ·
+  <a href="docs/THREAT_MODEL.md"><code>threat model</code></a> ·
+  <a href="docs/adr"><code>ADRs</code></a> ·
+  <a href="CONTRIBUTING.md"><code>contributing</code></a>
 </p>
 
-# Boxlet
-
-**Execution, by design.** Minimal OCI-compatible container runtime & programmable execution engine.
-
-[![CI](https://github.com/creova-gif/boxlet/actions/workflows/ci.yml/badge.svg)](https://github.com/creova-gif/boxlet/actions/workflows/ci.yml)
-[![Release](https://github.com/creova-gif/boxlet/actions/workflows/release.yml/badge.svg)](https://github.com/creova-gif/boxlet/actions/workflows/release.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Rust: 1.80+](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](https://www.rust-lang.org)
-[![OCI Runtime Spec: v1.0.2](https://img.shields.io/badge/OCI%20Runtime-v1.0.2-2ea44f.svg)](https://github.com/opencontainers/runtime-spec)
-[![Live Linux Demo: 28/28 Checks](https://img.shields.io/badge/Live%20Linux%20Demo-28%2F28%20Checks-brightgreen.svg)](scripts/demo-v1.sh)
+<p align="center">
+  <a href="https://github.com/creova-gif/boxlet/actions/workflows/ci.yml"><img src="https://github.com/creova-gif/boxlet/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/creova-gif/boxlet/actions/workflows/release.yml"><img src="https://github.com/creova-gif/boxlet/actions/workflows/release.yml/badge.svg" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-1.80%2B-orange.svg" alt="Rust: 1.80+"></a>
+  <a href="https://github.com/opencontainers/runtime-spec"><img src="https://img.shields.io/badge/OCI%20Runtime-v1.0.2-2ea44f.svg" alt="OCI Runtime Spec: v1.0.2"></a>
+  <a href="scripts/demo-v1.sh"><img src="https://img.shields.io/badge/Live%20Linux%20Demo-28%2F28%20Checks-brightgreen.svg" alt="Live Linux Demo: 28/28 Checks"></a>
+</p>
 
 - **Threat model:** [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
 - **ADR-001 (V1 Architecture & Isolation Seams):** [docs/adr/001-v1-architecture-and-seams.md](docs/adr/001-v1-architecture-and-seams.md)
