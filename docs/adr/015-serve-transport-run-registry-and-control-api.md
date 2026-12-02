@@ -1,5 +1,5 @@
 # ADR-015: Serve Transport, Run Registry, and Control API Contract
-- **Status:** Proposed
+- **Status:** Accepted
 - **Owner:** Justin Mafie
 
 ## Context

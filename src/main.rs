@@ -403,6 +403,24 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Serve the boxlet control API (ADR-015): HTTP/1.1 over a Unix socket,
+    /// or `--stdio` JSON-RPC parity mode. Accepts asynchronous sandbox runs.
+    #[cfg(unix)]
+    Serve {
+        /// Unix socket path. Defaults to `$XDG_RUNTIME_DIR/boxlet/serve.sock`,
+        /// falling back to `/tmp/boxlet-$UID/serve.sock`.
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        /// Use JSON-RPC 2.0 over stdin/stdout instead of the socket listener.
+        #[arg(long, conflicts_with = "socket")]
+        stdio: bool,
+        /// Container state root for the Linux backend.
+        #[arg(long, default_value = "/run/boxlet")]
+        root: PathBuf,
+        /// cgroup v2 parent for the Linux backend.
+        #[arg(long, default_value = "/sys/fs/cgroup/boxlet.slice")]
+        cgroup_parent: PathBuf,
+    },
     /// Generate a validated Firecracker or `libkrun` microVM configuration from an OCI bundle.
     MicrovmConfig {
         /// VMM driver target (`firecracker` or `libkrun`).
@@ -719,6 +737,28 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                     report.total_bytes
                 );
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        #[cfg(unix)]
+        Commands::Serve {
+            socket,
+            stdio,
+            root,
+            cgroup_parent,
+        } => {
+            let config = boxlet::ServeConfig {
+                socket_path: socket.or_else(|| {
+                    if stdio {
+                        None
+                    } else {
+                        Some(boxlet::default_socket_path())
+                    }
+                }),
+                stdio,
+                state_root: root,
+                cgroup_parent,
+            };
+            boxlet::run_serve(config)?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::MicrovmConfig {
@@ -1115,6 +1155,7 @@ fn dispatch_platform(
         | Commands::SeccompExport { .. }
         | Commands::Audit { .. }
         | Commands::Doctor { .. }
+        | Commands::Serve { .. }
         | Commands::InternalInit { .. } => Ok(ExitCode::SUCCESS),
     }
 }

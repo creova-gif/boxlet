@@ -9,6 +9,30 @@ use crate::oci::state::ContainerStatus;
 /// Result alias using [`BoxletError`].
 pub type Result<T> = std::result::Result<T, BoxletError>;
 
+impl BoxletError {
+    /// Stable snake_case error code shared by CLI stderr and the `boxlet serve`
+    /// error envelope (ADR-015). Codes are contract: never rename existing ones.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidContainerId { .. } | Self::OciSpec { .. } => "invalid_request",
+            Self::ContainerAlreadyExists { .. } => "run_exists",
+            Self::ContainerNotFound { .. } => "container_not_found",
+            Self::InvalidStateTransition { .. } => "invalid_state_transition",
+            Self::ContainerNotStopped { .. } => "container_not_stopped",
+            Self::UnsupportedNetworkMode { .. } => "unsupported_network_mode",
+            Self::UnsupportedSeccompRule { .. } => "unsupported_seccomp_rule",
+            Self::InvalidPolicy { .. } => "policy_invalid",
+            Self::StateStore { .. } | Self::Serialization { .. } | Self::Runtime { .. } => {
+                "internal"
+            }
+            Self::UnsupportedPlatform { .. } | Self::UnsupportedExecution { .. } => {
+                "backend_unavailable"
+            }
+            Self::Registry { .. } => "registry_error",
+        }
+    }
+}
+
 /// All error conditions returned by Boxlet's public API and internal subsystems.
 #[derive(Debug, Error)]
 pub enum BoxletError {
