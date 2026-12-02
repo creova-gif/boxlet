@@ -399,7 +399,11 @@ impl<B: RuntimeBackend> Engine<B> {
             let ledger_name = self
                 .audit_logger
                 .as_ref()
-                .and_then(|l| l.path().file_name().map(|n| n.to_string_lossy().into_owned()))
+                .and_then(|l| {
+                    l.path()
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                })
                 .unwrap_or_else(|| "audit".to_string());
             let body = crate::receipt::CheckpointBody {
                 schema: crate::receipt::CHECKPOINT_SCHEMA.to_string(),
