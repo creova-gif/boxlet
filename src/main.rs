@@ -1143,6 +1143,8 @@ fn dispatch_platform(
             }
             Ok(ExitCode::SUCCESS)
         }
+        #[cfg(feature = "pull")]
+        Commands::Pull { .. } => Ok(ExitCode::SUCCESS),
         Commands::Snapshot { .. }
         | Commands::Diff { .. }
         | Commands::Restore { .. }
