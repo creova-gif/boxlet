@@ -230,6 +230,46 @@ features fails closed (e.g. M2a ignores UDP entirely = deny).
 - Teardown: `detach` signals accept loops to stop; proxy death fails
   closed (guest egress dies with it).
 
+### Rootless variant (design pinned — implementation pending Linux validation)
+
+The shipped plumbing is the **privileged path**: `ip netns add`,
+`ip link add veth`, host `sysctl net.ipv4.ip_forward`, host nft
+masquerade, and `nsenter -t <pid1> -n` all operate on the **init network
+namespace** and require real `CAP_NET_ADMIN`/`CAP_SYS_ADMIN` on the host —
+not merely caps inside a container userns. The earlier note that
+`CAP_NET_ADMIN` is "already held per ADR-009" applies only to
+namespaces the boxlet process itself creates; it does not extend to
+init-netns objects. Correction: on unprivileged hosts `Mediated` fails
+closed at `check_prerequisites`/first `ip` call — never silently
+unmediated.
+
+Rootless design (to implement + validate on a Linux/KVM host):
+
+1. A supervisor helper (`boxlet __mediated-rootless`) `unshare`s
+   `CLONE_NEWUSER|CLONE_NEWNET`, writes its own `uid_map`/`gid_map`, and
+   holds all caps inside userns **U_b**. `__init` for mediated runs is
+   spawned *inside* U_b so the guest userns U_g is a **descendant** of U_b;
+   by the ancestor-userns capability rule the supervisor retains
+   `CAP_SYS_ADMIN`/`CAP_NET_ADMIN` over U_g-owned netns (the same
+   mechanism rootless Podman uses to configure sandbox netns).
+2. All per-sandbox machinery — veth pairs, nft tproxy tables, `__proxy`,
+   DNS bridge, cred broker, ingress listeners — runs **unchanged inside
+   U_b**, where boxlet legitimately holds `CAP_NET_ADMIN`.
+3. The **uplink is the hard part**: U_b's netns has no route to the real
+   network. v1 delegates to a userspace NAT (`pasta` or `slirp4netns`,
+   checked fail-closed like `ip`/`nft`/`nsenter`) attached to the proxy
+   netns, replacing the veth+masquerade leg. The proxy's own outbound
+   flows traverse slirp/pasta; guest traffic still cannot (it has no
+   route except via tproxy). An in-tree slirp (smoltcp-based) is the
+   M3 escape hatch if binary deps prove unacceptable.
+4. Ingress host-port forwarders cannot bind `127.0.0.1` inside U_b and
+   reach the host — rootless ingress v1 is **rejected at validate time**
+   (fail closed, honest error) until a brokered channel exists.
+
+Status: design pinned; no code shipped. Everything above requires a
+privileged-or-userns-capable Linux host to validate — same blocker as
+M2c and the live `linux-integration` path.
+
 ## Alternatives Considered
 
 - **Slirp/passt user-mode NAT + nftables allow rules** — simpler plumbing
@@ -254,10 +294,11 @@ features fails closed (e.g. M2a ignores UDP entirely = deny).
 - `ExecutionPolicy`/`NetworkMode` serde changes are additive (`Mediated`
   variant, `egress` field `skip_serializing_if`); old policies parse
   unchanged.
-- Rootless constraint: `boxlet0` netns + veth creation requires
-  `CAP_NET_ADMIN` inside the userns — already held per ADR-009; on hosts
-  where delegated cgroup/netns admin is unavailable, `Mediated` fails
-  closed with `backend_unavailable` and a precise reason.
+- Rootless constraint (corrected): the privileged path operates on the
+  init netns and needs host `CAP_NET_ADMIN`/`CAP_SYS_ADMIN`; the
+  userns-scoped variant is designed above but unimplemented. On hosts
+  without the capability, `Mediated` fails closed with a precise reason —
+  never silently unmediated.
 - Performance: all mediated traffic hairpins through the proxy — fine for
   agent workloads; bulk-transfer workloads should use `allow_endpoints`
   raw relay or `host` mode with eyes open.
