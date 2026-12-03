@@ -232,6 +232,28 @@ impl RuntimeBackend for LinuxBackend {
             .collect()
     }
 
+    fn take_ingress_events(&self, id: &str) -> Vec<(u16, u16, String)> {
+        let path = self
+            .state_store
+            .root()
+            .join("mediated")
+            .join(format!("{id}.ingress.jsonl"));
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        let _ = std::fs::remove_file(&path);
+        text.lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|v| {
+                Some((
+                    u16::try_from(v.get("host_port")?.as_u64()?).ok()?,
+                    u16::try_from(v.get("guest_port")?.as_u64()?).ok()?,
+                    v.get("peer")?.as_str()?.to_string(),
+                ))
+            })
+            .collect()
+    }
+
     fn run(&self, id: &str, bundle: &Path, resolved: &ResolvedRunSpec) -> Result<ExecutionResult> {
         let start_time = Instant::now();
         // Become a child subreaper so when intermediate `boxlet __init` exits after forking

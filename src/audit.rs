@@ -89,6 +89,17 @@ pub enum AuditEvent {
         /// Human-readable deny reason.
         reason: String,
     },
+    /// A serve-managed ingress connection was accepted (ADR-018 §6).
+    IngressAccepted {
+        /// Container identifier.
+        container_id: String,
+        /// Host loopback port the client connected to.
+        host_port: u16,
+        /// Guest port the connection was relayed to.
+        guest_port: u16,
+        /// Peer address of the host-side client.
+        peer: String,
+    },
     /// A parallel multi-branch evaluation batch completed (`boxlet branch-run`).
     BranchBatchCompleted {
         /// Total number of candidate branches evaluated.
@@ -129,6 +140,9 @@ pub struct AuditSummary {
     /// Number of `egress_denied` events across the ledger (ADR-018).
     #[serde(default)]
     pub egress_denied_count: usize,
+    /// Number of `ingress_accepted` events across the ledger (ADR-018 §6).
+    #[serde(default)]
+    pub ingress_accepted_count: usize,
     /// Total `branch_batch_completed` events.
     pub branch_batches_completed: usize,
     /// Total candidate branches evaluated across all `branch_batch_completed` events.
@@ -726,6 +740,9 @@ impl JsonlAuditLogger {
                 }
                 AuditEvent::EgressDenied { .. } => {
                     summary.egress_denied_count += 1;
+                }
+                AuditEvent::IngressAccepted { .. } => {
+                    summary.ingress_accepted_count += 1;
                 }
                 AuditEvent::ContainerCreated { .. }
                 | AuditEvent::ContainerStarted { .. }

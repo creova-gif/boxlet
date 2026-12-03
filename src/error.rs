@@ -30,6 +30,7 @@ impl BoxletError {
             }
             Self::Registry { .. } => "registry_error",
             Self::Receipt { .. } => "receipt_error",
+            Self::PortInUse { .. } => "port_in_use",
         }
     }
 }
@@ -168,5 +169,12 @@ pub enum BoxletError {
     Receipt {
         /// Human-readable reason.
         reason: String,
+    },
+
+    /// A requested loopback ingress port is already bound (ADR-018 §6).
+    #[error("port {port} is already in use on the host loopback")]
+    PortInUse {
+        /// The conflicting port.
+        port: u16,
     },
 }

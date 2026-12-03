@@ -44,6 +44,13 @@ pub struct ProxyArgs {
     pub bind_ip: IpAddr,
     /// JSONL file receiving `egress_denied` observations.
     pub egress_log: PathBuf,
+    /// JSONL file receiving `ingress_accepted` observations (ADR-018 §6).
+    pub ingress_log: PathBuf,
+    /// Guest IPv4 address inside the sandbox netns (ingress relay target).
+    pub guest_ip: IpAddr,
+    /// Address inside boxlet0 that host-side forwarders connect to
+    /// (the uplink address `10.201.0.2`).
+    pub ingress_bind: IpAddr,
     /// Named netns to enter (`boxlet0`).
     pub netns: String,
     /// Container id for log context.
@@ -72,6 +79,80 @@ impl DenyLog {
             let _ = writeln!(f, "{line}");
         }
     }
+}
+
+/// Appends `ingress_accepted` observations for audit ingestion (ADR-018 §6).
+struct IngressLog {
+    path: PathBuf,
+    container_id: String,
+}
+
+impl IngressLog {
+    fn record(&self, host_port: u16, guest_port: u16, peer: &str) {
+        let line = serde_json::json!({
+            "schema": "boxlet-ingress-accepted/v1",
+            "container_id": self.container_id,
+            "host_port": host_port,
+            "guest_port": guest_port,
+            "peer": peer,
+            "timestamp_unix_ms": crate::receipt::unix_ms_now(),
+        });
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+/// ADR-018 §6: one ingress listener per rule inside boxlet0. Host-side
+/// forwarders connect to `<ingress_bind>:<host_port>`; each accepted
+/// connection is relayed to `<guest_ip>:<guest_port>` and audited.
+fn run_ingress_listener(
+    bind: IpAddr,
+    host_port: u16,
+    guest_port: u16,
+    guest_ip: IpAddr,
+    log: Arc<IngressLog>,
+) -> Result<()> {
+    let listener = TcpListener::bind((bind, host_port)).map_err(|e| BoxletError::Runtime {
+        subsystem: "netproxy",
+        message: format!("ingress bind {bind}:{host_port} failed: {e}"),
+    })?;
+    let guest = SocketAddr::new(guest_ip, guest_port);
+    for client in listener.incoming() {
+        let Ok(client) = client else { continue };
+        let peer = client
+            .peer_addr()
+            .map(|a| a.ip().to_string())
+            .unwrap_or_else(|_| "unknown".to_string());
+        log.record(host_port, guest_port, &peer);
+        let log_c = log.clone();
+        std::thread::spawn(move || match TcpStream::connect(guest) {
+            Ok(upstream) => relay(client, upstream),
+            Err(e) => {
+                let line = serde_json::json!({
+                    "schema": "boxlet-ingress-error/v1",
+                    "container_id": log_c.container_id,
+                    "host_port": host_port,
+                    "guest_port": guest_port,
+                    "peer": peer,
+                    "error": e.to_string(),
+                    "timestamp_unix_ms": crate::receipt::unix_ms_now(),
+                });
+                if let Ok(mut f) = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log_c.path)
+                {
+                    let _ = writeln!(f, "{line}");
+                }
+            }
+        });
+    }
+    Ok(())
 }
 
 /// Enters `netns` via setns on `/run/netns/<name>` (or `/var/run/netns`).
@@ -729,6 +810,22 @@ pub fn proxy_main(args: ProxyArgs) -> Result<()> {
         std::thread::spawn(move || {
             let _ = run_udp_relay(port, egress_udp, log_udp);
         });
+    }
+
+    // ADR-018 §6/M2d: serve-managed ingress relays (host_port → guest_port).
+    if !egress.ingress.is_empty() {
+        let ingress_log = Arc::new(IngressLog {
+            path: args.ingress_log.clone(),
+            container_id: args.container_id.clone(),
+        });
+        for rule in &egress.ingress {
+            let log_i = ingress_log.clone();
+            let (bind, guest_ip) = (args.ingress_bind, args.guest_ip);
+            let (host_port, guest_port) = (rule.host_port, rule.guest_port);
+            std::thread::spawn(move || {
+                let _ = run_ingress_listener(bind, host_port, guest_port, guest_ip, log_i);
+            });
+        }
     }
 
     let listener = bind_tproxy(args.port)?;

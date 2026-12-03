@@ -268,6 +268,19 @@ impl ServeState {
             if let Some(secs) = timeout_secs {
                 policy.timeout = Some(Duration::from_secs(secs));
             }
+            // ADR-018 §6: ingress mappings only function under mediated
+            // networking — reject silently-dead rules at admission.
+            if let Some(egress) = policy.egress.as_ref() {
+                if !egress.ingress.is_empty()
+                    && policy.network != Some(crate::policy::NetworkMode::Mediated)
+                {
+                    return Err(ApiError::new(
+                        "policy_invalid",
+                        "egress.ingress rules require network=mediated",
+                        false,
+                    ));
+                }
+            }
             let id = match container_id {
                 Some(id) => {
                     validate_container_id(&id)

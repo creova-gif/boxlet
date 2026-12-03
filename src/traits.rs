@@ -47,6 +47,13 @@ pub trait RuntimeBackend: Send + Sync {
     fn take_egress_denials(&self, _id: &str) -> Vec<(String, String)> {
         Vec::new()
     }
+
+    /// Drains serve-managed ingress connections accepted during `run`
+    /// (ADR-018 §6). Returns `(host_port, guest_port, peer)` triples;
+    /// default empty.
+    fn take_ingress_events(&self, _id: &str) -> Vec<(u16, u16, String)> {
+        Vec::new()
+    }
 }
 
 /// Snapshot of cgroup v2 telemetry read prior to cgroup teardown.

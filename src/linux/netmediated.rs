@@ -17,11 +17,14 @@
 //! Runtime deps (checked fail-closed): `ip`, `nft`, `nsenter`.
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::error::{BoxletError, Result};
 use crate::policy::{EgressPolicy, NetworkMode};
@@ -29,6 +32,8 @@ use crate::policy::{EgressPolicy, NetworkMode};
 const PROXY_NS: &str = "boxlet0";
 const UPLINK_HOST_IP: &str = "10.201.0.1/30";
 const UPLINK_NS_IP: &str = "10.201.0.2/30";
+/// Bare uplink address inside boxlet0 — ingress forwarders connect here.
+const UPLINK_NS_ADDR: &str = "10.201.0.2";
 const UPLINK_HOST_DEV: &str = "vbox0";
 const UPLINK_NS_DEV: &str = "vbox0h";
 const FW_MARK: u32 = 0x626f78; // "box"
@@ -40,6 +45,7 @@ struct Attachment {
     veth_host: String,
     nft_table: String,
     proxy_pid: Option<u32>,
+    ingress_stop: Option<Arc<AtomicBool>>,
 }
 
 static ATTACHMENTS: Mutex<Option<HashMap<String, Attachment>>> = Mutex::new(None);
@@ -269,6 +275,28 @@ pub fn attach(
             .map_err(|e| runtime_err(format!("write policy file: {e}")))?;
     }
 
+    // ADR-018 §6/M2d: host-side ingress forwarders. Listeners bind
+    // 127.0.0.1:<host_port> (never 0.0.0.0) and relay to the __proxy
+    // ingress listener inside boxlet0, which forwards to the guest.
+    // Bound BEFORE any netns side effects so a conflict aborts the run
+    // at admission with `port_in_use`.
+    let mut ingress_listeners = Vec::with_capacity(egress.ingress.len());
+    for rule in &egress.ingress {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, rule.host_port)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AddrInUse {
+                BoxletError::PortInUse {
+                    port: rule.host_port,
+                }
+            } else {
+                runtime_err(format!(
+                    "ingress bind 127.0.0.1:{} failed: {e}",
+                    rule.host_port
+                ))
+            }
+        })?;
+        ingress_listeners.push((listener, rule.host_port));
+    }
+
     // veth pair: one end → boxlet0, peer → guest pid1 netns.
     run_cmd(
         "ip",
@@ -400,6 +428,7 @@ pub fn attach(
     let current_exe =
         std::env::current_exe().map_err(|e| runtime_err(format!("resolve current_exe: {e}")))?;
     let egress_log = policy_dir.join(format!("{container_id}.egress.jsonl"));
+    let ingress_log = policy_dir.join(format!("{container_id}.ingress.jsonl"));
     let child = Command::new(current_exe)
         .arg("__proxy")
         .arg("--port")
@@ -410,6 +439,12 @@ pub fn attach(
         .arg(net.proxy_ip.as_str())
         .arg("--egress-log")
         .arg(&egress_log)
+        .arg("--ingress-log")
+        .arg(&ingress_log)
+        .arg("--guest-ip")
+        .arg(&net.guest_ip)
+        .arg("--ingress-bind")
+        .arg(UPLINK_NS_ADDR)
         .arg("--netns")
         .arg(PROXY_NS)
         .stdin(std::process::Stdio::null())
@@ -418,15 +453,97 @@ pub fn attach(
         .spawn()
         .map_err(|e| runtime_err(format!("spawn __proxy: {e}")))?;
 
+    // Spawn host-side ingress accept loops (127.0.0.1 → boxlet0 uplink).
+    let ingress_stop = Arc::new(AtomicBool::new(false));
+    for (listener, host_port) in ingress_listeners {
+        let _ = listener.set_nonblocking(true);
+        let stop = Arc::clone(&ingress_stop);
+        std::thread::spawn(move || ingress_accept_loop(listener, host_port, stop));
+    }
+
     attachments().get_or_insert_with(HashMap::new).insert(
         container_id.to_string(),
         Attachment {
             veth_host: net.veth_host,
             nft_table: net.nft_table,
             proxy_pid: Some(child.id()),
+            ingress_stop: if egress.ingress.is_empty() {
+                None
+            } else {
+                Some(ingress_stop)
+            },
         },
     );
     Ok(())
+}
+
+/// Accept loop for one host-side ingress forwarder: `127.0.0.1:host_port`
+/// → `<uplink>:host_port` inside boxlet0 (the `__proxy` ingress listener).
+fn ingress_accept_loop(listener: TcpListener, host_port: u16, stop: Arc<AtomicBool>) {
+    let upstream_addr: std::net::SocketAddr = match format!("{UPLINK_NS_ADDR}:{host_port}").parse()
+    {
+        Ok(a) => a,
+        Err(_) => return,
+    };
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        match listener.accept() {
+            Ok((client, _)) => {
+                std::thread::spawn(move || {
+                    if let Ok(upstream) = TcpStream::connect(upstream_addr) {
+                        relay_streams(client, upstream);
+                    }
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+/// Bidirectional byte relay until EOF/error on either side.
+fn relay_streams(client: TcpStream, upstream: TcpStream) {
+    let _ = client.set_nodelay(true);
+    let _ = upstream.set_nodelay(true);
+    let Ok(mut c_reader) = client.try_clone() else {
+        return;
+    };
+    let Ok(mut u_reader) = upstream.try_clone() else {
+        return;
+    };
+    let mut up_write = upstream;
+    let mut cli_write = client;
+    let t = std::thread::spawn(move || {
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            match u_reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if cli_write.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = cli_write.shutdown(std::net::Shutdown::Both);
+    });
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match c_reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if up_write.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    let _ = up_write.shutdown(std::net::Shutdown::Both);
+    let _ = t.join();
 }
 
 /// Tears down mediated networking for `container_id` (veth, nft table, proxy).
@@ -436,6 +553,9 @@ pub fn detach(container_id: &str) {
 
     if let Some(pid) = att.proxy_pid {
         try_cmd("kill", &[&pid.to_string()]);
+    }
+    if let Some(stop) = att.ingress_stop {
+        stop.store(true, Ordering::Relaxed);
     }
     // Per-sandbox nft table makes rule cleanup atomic.
     try_cmd(

@@ -546,6 +546,15 @@ enum Commands {
         /// JSONL file receiving egress-denied observations.
         #[arg(long)]
         egress_log: PathBuf,
+        /// JSONL file receiving ingress-accepted observations.
+        #[arg(long)]
+        ingress_log: PathBuf,
+        /// Guest IPv4 address inside the sandbox netns.
+        #[arg(long)]
+        guest_ip: String,
+        /// boxlet0-side address the host ingress forwarders connect to.
+        #[arg(long)]
+        ingress_bind: String,
         /// Named netns to enter.
         #[arg(long, default_value = "boxlet0")]
         netns: String,
@@ -1174,6 +1183,9 @@ fn dispatch_platform(
         policy,
         bind_ip,
         egress_log,
+        ingress_log,
+        guest_ip,
+        ingress_bind,
         netns,
         container_id,
     } = command
@@ -1182,11 +1194,23 @@ fn dispatch_platform(
             subsystem: "netproxy",
             message: format!("invalid --bind-ip '{bind_ip}'"),
         })?;
+        let guest_ip: std::net::IpAddr = guest_ip.parse().map_err(|_| BoxletError::Runtime {
+            subsystem: "netproxy",
+            message: format!("invalid --guest-ip '{guest_ip}'"),
+        })?;
+        let ingress_bind: std::net::IpAddr =
+            ingress_bind.parse().map_err(|_| BoxletError::Runtime {
+                subsystem: "netproxy",
+                message: format!("invalid --ingress-bind '{ingress_bind}'"),
+            })?;
         boxlet::proxy_main(boxlet::ProxyArgs {
             port,
             policy,
             bind_ip,
             egress_log,
+            ingress_log,
+            guest_ip,
+            ingress_bind,
             netns,
             container_id,
         })?;
@@ -1623,6 +1647,12 @@ fn build_egress_policy(
                 reason: format!("invalid egress policy JSON: {e}"),
             })?;
         policy.validate()?;
+        if !policy.ingress.is_empty() {
+            return Err(BoxletError::InvalidPolicy {
+                reason: "ingress rules are only honored via `boxlet serve` (ADR-018 §6)"
+                    .to_string(),
+            });
+        }
         return Ok(Some(policy));
     }
     let mut endpoints = Vec::with_capacity(allow_endpoints.len());

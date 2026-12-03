@@ -1,6 +1,6 @@
 # ADR-018: Mediated Networking — Per-Sandbox Netns, Egress Proxy, Credential Injection, Ingress
 
-- **Status:** Accepted (M2a + M2b implemented; M2c–M2d pending)
+- **Status:** Accepted (M2a, M2b, M2d implemented; M2c pending)
 - **Owner:** Justin Mafie
 - **Depends on:** ADR-009 (rootless namespaces), ADR-014 (guest agent contract), ADR-015 (serve control API), ADR-017 (receipts bind network policy), design doc `docs/designs/boxlet-v11-platform.md` (V11-M2)
 
@@ -213,6 +213,22 @@ features fails closed (e.g. M2a ignores UDP entirely = deny).
   replies appear from the expected source — connected UDP sockets work.
   IPv4 only in v1; flows are per `(orig_dst, guest)` pair.
 - DNS bridge shipped early in M2a (`<proxy_ip>:53`, allowlisted names only).
+
+### Implementation status (M2d — serve ingress)
+
+- Two-hop userspace relay (no host routing changes): host-side forwarders
+  in `netmediated::attach` bind `127.0.0.1:<host_port>` (never `0.0.0.0`)
+  and relay to `10.201.0.2:<host_port>` — the `__proxy` ingress listener
+  inside boxlet0 — which relays to `<guest_ip>:<guest_port>`.
+- Listeners bind before any netns side effects; `AddrInUse` fails the run
+  at admission with `BoxletError::PortInUse` → `port_in_use`.
+- Serve-managed only: `boxlet run --egress-policy` rejects `ingress` rules;
+  `boxlet serve` rejects `ingress` unless `network=mediated`.
+- Audit: `__proxy` appends `boxlet-ingress-accepted/v1` JSONL per accepted
+  connection (`{host_port, guest_port, peer}`); drained post-run into
+  `AuditEvent::IngressAccepted` via `take_ingress_events`.
+- Teardown: `detach` signals accept loops to stop; proxy death fails
+  closed (guest egress dies with it).
 
 ## Alternatives Considered
 
