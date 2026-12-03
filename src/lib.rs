@@ -24,6 +24,7 @@ pub mod rootfsimg;
 #[cfg(unix)]
 pub mod serve;
 pub mod snapshot;
+pub mod template;
 pub mod traits;
 #[cfg(target_os = "linux")]
 pub mod vsock;
@@ -69,6 +70,11 @@ pub use registry::{parse_image_ref, pull_image, ImageRef, PullReport};
 pub use rootfsimg::{build_ext4_image, inject_guest_agent, prepare_guest_rootfs};
 #[cfg(unix)]
 pub use serve::{default_socket_path, run_serve, ServeConfig, ServeState};
+pub use template::{
+    check_bundle_binding, pack_template, read_template, sign_template, sign_template_file,
+    template_canonical_bytes, verify_template, write_template, ExecutionTemplate,
+    TemplateBundleBinding, TemplateVerifyReport,
+};
 #[cfg(target_os = "linux")]
 pub use vsock::VsockStream;
 

@@ -393,6 +393,39 @@ enum Commands {
         /// Path to the OCI bundle directory containing `config.json`.
         bundle: PathBuf,
     },
+    /// Pack an OCI bundle into an unsigned `boxlet-template/v1` descriptor (ADR-020).
+    TemplatePack {
+        /// Template name.
+        #[arg(long)]
+        name: String,
+        /// Optional `ExecutionPolicy` JSON to embed in the template.
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Output path (default: `<name>.boxlet-template.json` in cwd).
+        #[arg(short = 'o', long)]
+        out: Option<PathBuf>,
+        /// Path to the OCI bundle directory containing `config.json`.
+        bundle: PathBuf,
+    },
+    /// Sign a template file in place with the local ed25519 key (ADR-020).
+    TemplateSign {
+        /// Path to the `boxlet-template/v1` JSON file.
+        template: PathBuf,
+    },
+    /// Verify a template signature and (optionally) the live bundle binding.
+    TemplateVerify {
+        /// Path to the `boxlet-template/v1` JSON file.
+        template: PathBuf,
+        /// Recompute the bundle manifest against this directory.
+        #[arg(long)]
+        bundle: Option<PathBuf>,
+        /// Pin verification to a specific `ed25519:<fingerprint>` key id.
+        #[arg(long)]
+        key_fingerprint: Option<String>,
+        /// Emit the `TemplateVerifyReport` as JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Scaffold a minimal OCI bundle directory (`config.json` + `rootfs` hierarchy).
     InitBundle {
         /// Shell command (`sh -c <CMD>`) to configure as the container entrypoint.
@@ -856,6 +889,84 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 );
             }
             Ok(ExitCode::SUCCESS)
+        }
+        Commands::TemplatePack {
+            name,
+            policy,
+            out,
+            bundle,
+        } => {
+            let policy = match policy {
+                Some(path) => {
+                    let text =
+                        std::fs::read_to_string(&path).map_err(|e| BoxletError::InvalidPolicy {
+                            reason: format!("cannot read policy '{}': {e}", path.display()),
+                        })?;
+                    let p: boxlet::policy::ExecutionPolicy =
+                        serde_json::from_str(&text).map_err(|e| BoxletError::InvalidPolicy {
+                            reason: format!("invalid policy JSON: {e}"),
+                        })?;
+                    p.validate()?;
+                    Some(p)
+                }
+                None => None,
+            };
+            let tpl = boxlet::pack_template(&bundle, &name, policy)?;
+            let out_path =
+                out.unwrap_or_else(|| PathBuf::from(format!("{name}.boxlet-template.json")));
+            boxlet::write_template(&out_path, &tpl)?;
+            println!(
+                "packed template '{}' -> {} (config={}… rootfs_manifest={}… files={} bytes={})",
+                tpl.name,
+                out_path.display(),
+                &tpl.bundle.config_sha256[..12.min(tpl.bundle.config_sha256.len())],
+                &tpl.bundle.rootfs_manifest_sha256
+                    [..12.min(tpl.bundle.rootfs_manifest_sha256.len())],
+                tpl.bundle.file_count,
+                tpl.bundle.total_bytes
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::TemplateSign { template } => {
+            let tpl = boxlet::sign_template_file(&template)?;
+            println!(
+                "signed template '{}' (key_id={})",
+                tpl.name,
+                tpl.signature
+                    .as_ref()
+                    .map(|s| s.key_id.as_str())
+                    .unwrap_or("?")
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::TemplateVerify {
+            template,
+            bundle,
+            key_fingerprint,
+            json,
+        } => {
+            let tpl = boxlet::read_template(&template)?;
+            let report =
+                boxlet::verify_template(&tpl, bundle.as_deref(), key_fingerprint.as_deref());
+            if json {
+                let payload = serde_json::json!({
+                    "valid": report.valid,
+                    "template": tpl.name,
+                    "checks": report.checks.iter().map(|(n, ok, d)| serde_json::json!({
+                        "name": n, "ok": ok, "detail": d,
+                    })).collect::<Vec<_>>(),
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                for (name, ok, detail) in &report.checks {
+                    println!("[{}] {name}: {detail}", if *ok { "pass" } else { "fail" });
+                }
+            }
+            Ok(if report.valid {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         #[cfg(feature = "pull")]
         Commands::Pull {
@@ -1592,7 +1703,10 @@ fn dispatch_platform(
         | Commands::Doctor { .. }
         | Commands::Serve { .. }
         | Commands::InternalInit { .. }
-        | Commands::InternalProxy { .. } => Ok(ExitCode::SUCCESS),
+        | Commands::InternalProxy { .. }
+        | Commands::TemplatePack { .. }
+        | Commands::TemplateSign { .. }
+        | Commands::TemplateVerify { .. } => Ok(ExitCode::SUCCESS),
     }
 }
 
