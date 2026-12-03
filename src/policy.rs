@@ -32,6 +32,195 @@ pub enum NetworkMode {
     None,
     /// Shared host network namespace (no `CLONE_NEWNET`).
     Host,
+    /// Per-sandbox netns/tap with all egress mediated through the boxlet
+    /// policy proxy (ADR-018). Fail-closed: no egress unless `egress` allows it.
+    Mediated,
+}
+
+/// Transport protocol matched by an [`EgressEndpoint`] allowlist rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EgressProto {
+    /// TCP flows only.
+    Tcp,
+    /// UDP flows only.
+    Udp,
+    /// Both TCP and UDP.
+    Both,
+}
+
+/// A literal `IP:port` egress allowlist entry for non-HTTP protocols (ADR-018).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EgressEndpoint {
+    /// Literal IP address (v4 or v6; DNS names are not allowed — DNS is mediated separately).
+    pub addr: String,
+    /// TCP/UDP port (1–65535).
+    pub port: u16,
+    /// Which transport protocols this endpoint permits.
+    #[serde(default = "default_egress_proto")]
+    pub proto: EgressProto,
+}
+
+fn default_egress_proto() -> EgressProto {
+    EgressProto::Both
+}
+
+/// Credential material injected by the egress proxy — never written to guest
+/// env vars or filesystem (ADR-018 §5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialRule {
+    /// Rule name referenced by `http://<proxy>/v1/creds/<name>`.
+    pub name: String,
+    /// Upstream domain suffix this credential may be injected for.
+    pub domain: String,
+    /// Header name → value pairs injected on matching HTTP upstream requests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<(String, String)>,
+}
+
+/// Serve-managed ingress port mapping `host_port → guest_port` (ADR-018 §6).
+/// Honored only for runs submitted through `boxlet serve`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngressRule {
+    /// Loopback port on the host (`127.0.0.1:<host_port>`).
+    pub host_port: u16,
+    /// Port inside the sandbox.
+    pub guest_port: u16,
+}
+
+/// Egress allow rules enforced by the boxlet policy proxy when
+/// `network == NetworkMode::Mediated` (ADR-018).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EgressPolicy {
+    /// Domain suffix allowlist (e.g. `api.github.com`, `.pypi.org`).
+    /// Empty denies all domain egress; the credential broker stays reachable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_domains: Vec<String>,
+    /// Literal `IP:port` allowlist for raw TCP/UDP egress.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_endpoints: Vec<EgressEndpoint>,
+    /// Proxy-side credential injection rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<CredentialRule>,
+    /// Serve-managed ingress mappings (rejected outside `boxlet serve`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ingress: Vec<IngressRule>,
+}
+
+impl EgressPolicy {
+    /// Validates domain entries, endpoints, credential rules, and ingress mappings.
+    pub fn validate(&self) -> Result<()> {
+        for domain in &self.allow_domains {
+            validate_domain_pattern(domain)?;
+        }
+        for ep in &self.allow_endpoints {
+            if ep.port == 0 {
+                return Err(BoxletError::InvalidPolicy {
+                    reason: "egress endpoint port must be greater than 0".to_string(),
+                });
+            }
+            if ep.addr.parse::<std::net::IpAddr>().is_err() {
+                return Err(BoxletError::InvalidPolicy {
+                    reason: format!(
+                        "egress endpoint '{}' must be a literal IP address (DNS names are mediated)",
+                        ep.addr
+                    ),
+                });
+            }
+        }
+        for cred in &self.credentials {
+            if cred.name.is_empty()
+                || !cred
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Err(BoxletError::InvalidPolicy {
+                    reason: format!(
+                        "credential name '{}' must be non-empty [a-zA-Z0-9_-]",
+                        cred.name
+                    ),
+                });
+            }
+            validate_domain_pattern(&cred.domain)?;
+            if !self.domain_allowed(&cred.domain) {
+                return Err(BoxletError::InvalidPolicy {
+                    reason: format!(
+                        "credential '{}' targets domain '{}' which is not covered by allow_domains",
+                        cred.name, cred.domain
+                    ),
+                });
+            }
+            for (k, _) in &cred.headers {
+                if k.is_empty() || k.bytes().any(|b| b.is_ascii_control()) {
+                    return Err(BoxletError::InvalidPolicy {
+                        reason: format!("credential '{}' has an invalid header name", cred.name),
+                    });
+                }
+            }
+        }
+        for rule in &self.ingress {
+            if rule.host_port == 0 || rule.guest_port == 0 {
+                return Err(BoxletError::InvalidPolicy {
+                    reason: "ingress ports must be greater than 0".to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `host` (lowercase, no port) matches the domain allowlist.
+    /// Exact entries match the host itself; `.suffix` entries match subdomains.
+    pub fn domain_allowed(&self, host: &str) -> bool {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        self.allow_domains.iter().any(|pat| {
+            let pat = pat.trim().to_ascii_lowercase();
+            if let Some(suffix) = pat.strip_prefix('.') {
+                let suffix = suffix.trim_start_matches('.');
+                host == suffix || host.ends_with(&format!(".{suffix}"))
+            } else {
+                host == pat
+            }
+        })
+    }
+
+    /// Whether a literal `ip:port`/proto flow is allowed by `allow_endpoints`.
+    pub fn endpoint_allowed(&self, ip: &std::net::IpAddr, port: u16, proto: EgressProto) -> bool {
+        self.allow_endpoints.iter().any(|ep| {
+            let proto_match = match (ep.proto, proto) {
+                (EgressProto::Both, _) => true,
+                (a, b) => a == b,
+            };
+            proto_match
+                && ep.port == port
+                && ep.addr.parse::<std::net::IpAddr>().ok().as_ref() == Some(ip)
+        })
+    }
+}
+
+/// Validates a domain allowlist pattern: lowercase hostname or `.suffix`.
+fn validate_domain_pattern(pattern: &str) -> Result<()> {
+    let p = pattern.trim();
+    if p.is_empty() || p.len() > 253 {
+        return Err(BoxletError::InvalidPolicy {
+            reason: format!("invalid egress domain '{pattern}'"),
+        });
+    }
+    let body = p.strip_prefix('.').unwrap_or(p);
+    if body.is_empty()
+        || body.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return Err(BoxletError::InvalidPolicy {
+            reason: format!("invalid egress domain '{pattern}' (expected hostname or .suffix)"),
+        });
+    }
+    Ok(())
 }
 
 impl FromStr for NetworkMode {
@@ -41,6 +230,7 @@ impl FromStr for NetworkMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "none" => Ok(Self::None),
             "host" => Ok(Self::Host),
+            "mediated" => Ok(Self::Mediated),
             other => Err(BoxletError::UnsupportedNetworkMode {
                 mode: other.to_string(),
             }),
@@ -787,6 +977,10 @@ pub struct ExecutionPolicy {
     /// Optional process working directory override (`process.cwd`, must be absolute).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd_override: Option<String>,
+    /// Egress allow rules enforced by the policy proxy when `network` is
+    /// `Mediated` (ADR-018). Ignored for `None`/`Host` modes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<EgressPolicy>,
 }
 
 impl ExecutionPolicy {
@@ -840,6 +1034,9 @@ impl ExecutionPolicy {
             for tmpfs_spec in tmpfs_list {
                 tmpfs_spec.validate()?;
             }
+        }
+        if let Some(ref egress) = self.egress {
+            egress.validate()?;
         }
         if let Some(ref args) = self.args_override {
             if args.is_empty() {
@@ -923,6 +1120,8 @@ pub struct ResolvedRunSpec {
     pub bind_mounts: Vec<BindMountSpec>,
     /// Effective ephemeral size-bounded tmpfs mounts.
     pub tmpfs_mounts: Vec<TmpfsMountSpec>,
+    /// Effective egress policy when `network == NetworkMode::Mediated` (ADR-018).
+    pub egress: Option<EgressPolicy>,
 }
 
 /// Merges an OCI `Spec` with an [`ExecutionPolicy`] using Boxlet V1 precedence rules:
@@ -1037,6 +1236,11 @@ pub fn merge_policy_with_spec(base: &Spec, policy: &ExecutionPolicy) -> Result<R
         nofile_limit: policy.nofile_limit,
         bind_mounts,
         tmpfs_mounts,
+        egress: if network == NetworkMode::Mediated {
+            policy.egress.clone()
+        } else {
+            None
+        },
     })
 }
 
@@ -1287,6 +1491,7 @@ mod tests {
             pids_limit: Some(64),
             io_max: Some(vec![io_rule.clone()]),
             network: Some(NetworkMode::Host),
+            egress: None,
             no_new_privs: Some(true),
             capabilities: Some(Vec::new()),
             seccomp: Some(SeccompPolicy::Disabled),

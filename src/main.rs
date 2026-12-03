@@ -2,7 +2,7 @@
 
 #[cfg(target_os = "linux")]
 use std::io::Write;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -232,9 +232,18 @@ enum Commands {
         /// Path to a custom OCI LinuxSeccomp JSON profile file.
         #[arg(long)]
         seccomp_profile: Option<PathBuf>,
-        /// Network isolation mode (`none` or `host`).
+        /// Network isolation mode (`none`, `host`, or `mediated`).
         #[arg(long)]
         network: Option<String>,
+        /// Allowed egress domain suffix (repeatable; requires `--network mediated`).
+        #[arg(long = "allow-domain")]
+        allow_domains: Vec<String>,
+        /// Allowed egress endpoint `IP:port[:tcp|udp|both]` (repeatable; requires `--network mediated`).
+        #[arg(long = "allow-endpoint")]
+        allow_endpoints: Vec<String>,
+        /// Path to a full `EgressPolicy` JSON file (credentials, ingress; ADR-018).
+        #[arg(long = "egress-policy")]
+        egress_policy: Option<PathBuf>,
         /// Maximum execution timeout in seconds.
         #[arg(long)]
         timeout: Option<u64>,
@@ -521,6 +530,28 @@ enum Commands {
     InternalInit {
         /// Path to the serialized `init.json` handshake config.
         config: PathBuf,
+    },
+    /// Hidden internal per-sandbox mediated-networking proxy (ADR-018).
+    #[command(name = "__proxy", hide = true)]
+    InternalProxy {
+        /// Transparent-proxy TCP port (tproxy target).
+        #[arg(long)]
+        port: u16,
+        /// Path to the per-sandbox `EgressPolicy` JSON.
+        #[arg(long)]
+        policy: PathBuf,
+        /// Sandbox gateway IP inside the proxy netns.
+        #[arg(long)]
+        bind_ip: String,
+        /// JSONL file receiving egress-denied observations.
+        #[arg(long)]
+        egress_log: PathBuf,
+        /// Named netns to enter.
+        #[arg(long, default_value = "boxlet0")]
+        netns: String,
+        /// Container id for log context.
+        #[arg(long)]
+        container_id: String,
     },
 }
 
@@ -1138,6 +1169,29 @@ fn dispatch_platform(
         boxlet::run_internal_init(&config)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Commands::InternalProxy {
+        port,
+        policy,
+        bind_ip,
+        egress_log,
+        netns,
+        container_id,
+    } = command
+    {
+        let bind_ip: std::net::IpAddr = bind_ip.parse().map_err(|_| BoxletError::Runtime {
+            subsystem: "netproxy",
+            message: format!("invalid --bind-ip '{bind_ip}'"),
+        })?;
+        boxlet::proxy_main(boxlet::ProxyArgs {
+            port,
+            policy,
+            bind_ip,
+            egress_log,
+            netns,
+            container_id,
+        })?;
+        return Ok(ExitCode::SUCCESS);
+    }
 
     let backend = boxlet::LinuxBackend::new(root.clone(), cgroup_parent);
     let engine = boxlet::Engine::new(backend)
@@ -1214,6 +1268,9 @@ fn dispatch_platform(
             cwd,
             seccomp_profile,
             network,
+            allow_domains,
+            allow_endpoints,
+            egress_policy,
             timeout,
             max_output_bytes,
             json,
@@ -1233,6 +1290,9 @@ fn dispatch_platform(
                 cwd,
                 seccomp_profile.as_deref(),
                 network.as_deref(),
+                &allow_domains,
+                &allow_endpoints,
+                egress_policy.as_deref(),
                 timeout,
                 max_output_bytes,
             )?;
@@ -1287,6 +1347,9 @@ fn dispatch_platform(
                 cwd,
                 seccomp_profile.as_deref(),
                 network.as_deref(),
+                &[],
+                &[],
+                None,
                 timeout,
                 max_output_bytes,
             )?;
@@ -1443,7 +1506,8 @@ fn dispatch_platform(
         | Commands::Cost { .. }
         | Commands::Doctor { .. }
         | Commands::Serve { .. }
-        | Commands::InternalInit { .. } => Ok(ExitCode::SUCCESS),
+        | Commands::InternalInit { .. }
+        | Commands::InternalProxy { .. } => Ok(ExitCode::SUCCESS),
     }
 }
 
@@ -1474,11 +1538,15 @@ fn build_execution_policy(
     cwd: Option<String>,
     seccomp_profile: Option<&Path>,
     network: Option<&str>,
+    allow_domains: &[String],
+    allow_endpoints: &[String],
+    egress_policy: Option<&Path>,
     timeout: Option<u64>,
     max_output_bytes: Option<usize>,
 ) -> Result<ExecutionPolicy> {
     let memory_bytes = memory.map(parse_byte_size).transpose()?;
     let network_mode = network.map(|m| m.parse::<NetworkMode>()).transpose()?;
+    let egress = build_egress_policy(network_mode, allow_domains, allow_endpoints, egress_policy)?;
     let mut rules = Vec::with_capacity(io_max_raw.len());
     for raw in io_max_raw {
         rules.push(raw.parse::<IoMaxRule>()?);
@@ -1512,6 +1580,7 @@ fn build_execution_policy(
         env_overrides: if envs.is_empty() { None } else { Some(envs) },
         cwd_override: cwd,
         network: network_mode,
+        egress,
         timeout: timeout.map(Duration::from_secs),
         max_output_bytes,
         ..ExecutionPolicy::default()
@@ -1522,6 +1591,93 @@ fn build_execution_policy(
     }
     policy.validate()?;
     Ok(policy)
+}
+
+/// Builds the `EgressPolicy` for `--network mediated` runs (ADR-018).
+/// `--egress-policy <file>` supplies a full policy JSON; otherwise the
+/// repeatable `--allow-domain`/`--allow-endpoint` flags are used. Egress
+/// flags without mediated networking are rejected.
+#[cfg(any(target_os = "linux", test))]
+fn build_egress_policy(
+    network: Option<boxlet::policy::NetworkMode>,
+    allow_domains: &[String],
+    allow_endpoints: &[String],
+    egress_policy: Option<&Path>,
+) -> Result<Option<boxlet::EgressPolicy>> {
+    let has_flags =
+        !allow_domains.is_empty() || !allow_endpoints.is_empty() || egress_policy.is_some();
+    if network != Some(boxlet::policy::NetworkMode::Mediated) {
+        if has_flags {
+            return Err(BoxletError::InvalidPolicy {
+                reason: "egress flags require --network mediated".to_string(),
+            });
+        }
+        return Ok(None);
+    }
+    if let Some(path) = egress_policy {
+        let text = std::fs::read_to_string(path).map_err(|e| BoxletError::InvalidPolicy {
+            reason: format!("cannot read egress policy '{}': {e}", path.display()),
+        })?;
+        let policy: boxlet::EgressPolicy =
+            serde_json::from_str(&text).map_err(|e| BoxletError::InvalidPolicy {
+                reason: format!("invalid egress policy JSON: {e}"),
+            })?;
+        policy.validate()?;
+        return Ok(Some(policy));
+    }
+    let mut endpoints = Vec::with_capacity(allow_endpoints.len());
+    for raw in allow_endpoints {
+        endpoints.push(parse_egress_endpoint(raw)?);
+    }
+    Ok(Some(boxlet::EgressPolicy {
+        allow_domains: allow_domains.to_vec(),
+        allow_endpoints: endpoints,
+        ..boxlet::EgressPolicy::default()
+    }))
+}
+
+/// Parses `IP:port[:tcp|udp|both]` into an [`EgressEndpoint`].
+#[cfg(any(target_os = "linux", test))]
+fn parse_egress_endpoint(raw: &str) -> Result<boxlet::EgressEndpoint> {
+    let parts: Vec<&str> = raw.rsplitn(3, ':').collect();
+    let (proto_str, port_str, addr_str) = match parts.as_slice() {
+        [proto, port, addr]
+            if proto.eq_ignore_ascii_case("tcp")
+                || proto.eq_ignore_ascii_case("udp")
+                || proto.eq_ignore_ascii_case("both") =>
+        {
+            (*proto, *port, *addr)
+        }
+        [port, addr] => ("both", *port, *addr),
+        _ => {
+            return Err(BoxletError::InvalidPolicy {
+                reason: format!("invalid endpoint '{raw}' (expected IP:port[:tcp|udp|both])"),
+            })
+        }
+    };
+    let port: u16 = port_str.parse().map_err(|_| BoxletError::InvalidPolicy {
+        reason: format!("invalid endpoint port in '{raw}'"),
+    })?;
+    if port == 0 {
+        return Err(BoxletError::InvalidPolicy {
+            reason: "endpoint port must be greater than 0".to_string(),
+        });
+    }
+    addr_str
+        .parse::<std::net::IpAddr>()
+        .map_err(|_| BoxletError::InvalidPolicy {
+            reason: format!("endpoint address '{addr_str}' must be a literal IP"),
+        })?;
+    let proto = match proto_str.to_ascii_lowercase().as_str() {
+        "tcp" => boxlet::EgressProto::Tcp,
+        "udp" => boxlet::EgressProto::Udp,
+        _ => boxlet::EgressProto::Both,
+    };
+    Ok(boxlet::EgressEndpoint {
+        addr: addr_str.to_string(),
+        port,
+        proto,
+    })
 }
 
 /// Parses human-readable byte sizes (`128m`, `1g`, `512k`, or raw bytes).
@@ -1610,6 +1766,73 @@ mod tests {
         assert_eq!(parse_byte_size("4096")?, 4096);
         assert!(parse_byte_size("abc").is_err());
         assert!(parse_byte_size("").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn parse_egress_endpoint_handles_proto_and_rejects_invalid() -> Result<()> {
+        let ep = parse_egress_endpoint("1.2.3.4:443")?;
+        assert_eq!(ep.addr, "1.2.3.4");
+        assert_eq!(ep.port, 443);
+        assert_eq!(ep.proto, boxlet::EgressProto::Both);
+
+        let ep = parse_egress_endpoint("10.0.0.1:53:udp")?;
+        assert_eq!(ep.proto, boxlet::EgressProto::Udp);
+
+        let ep = parse_egress_endpoint("2001:db8::1:443:tcp")?;
+        assert_eq!(ep.addr, "2001:db8::1");
+        assert_eq!(ep.proto, boxlet::EgressProto::Tcp);
+
+        assert!(parse_egress_endpoint("not-an-ip:80").is_err());
+        assert!(parse_egress_endpoint("1.2.3.4:0").is_err());
+        assert!(parse_egress_endpoint("1.2.3.4:notaport").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn egress_flags_require_mediated_network() {
+        assert!(build_egress_policy(
+            Some(boxlet::policy::NetworkMode::Host),
+            &["example.com".to_string()],
+            &[],
+            None,
+        )
+        .is_err());
+        assert!(build_egress_policy(
+            Some(boxlet::policy::NetworkMode::None),
+            &[],
+            &["1.2.3.4:443".to_string()],
+            None,
+        )
+        .is_err());
+        // No flags + non-mediated → None.
+        assert!(
+            build_egress_policy(Some(boxlet::policy::NetworkMode::Host), &[], &[], None)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn egress_flags_build_policy_for_mediated() -> Result<()> {
+        let policy = build_egress_policy(
+            Some(boxlet::policy::NetworkMode::Mediated),
+            &["api.example.com".to_string(), ".pypi.org".to_string()],
+            &["1.2.3.4:443:tcp".to_string()],
+            None,
+        )?
+        .unwrap();
+        assert!(policy.domain_allowed("api.example.com"));
+        assert!(policy.domain_allowed("pypi.org"));
+        assert!(policy.domain_allowed("files.pypi.org"));
+        assert!(!policy.domain_allowed("files.pythonhosted.org"));
+        assert!(!policy.domain_allowed("evilpypi.org"));
+        assert_eq!(policy.allow_endpoints.len(), 1);
+        // Mediated with no flags → empty (deny-all) policy.
+        let empty =
+            build_egress_policy(Some(boxlet::policy::NetworkMode::Mediated), &[], &[], None)?
+                .unwrap();
+        assert!(!empty.domain_allowed("anything.example.com"));
         Ok(())
     }
 

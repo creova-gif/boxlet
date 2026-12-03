@@ -5,9 +5,11 @@ pub(crate) mod caps;
 pub(crate) mod cgroup_v2;
 pub(crate) mod init;
 pub(crate) mod namespaces;
+pub mod netmediated;
 pub mod overlay;
 pub(crate) mod rootfs;
 pub(crate) mod seccomp;
+pub mod tproxy;
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -112,6 +114,7 @@ impl RuntimeBackend for LinuxBackend {
             spec,
             &limits,
             None,
+            None,
             spec.process()
                 .as_ref()
                 .and_then(|p| p.no_new_privileges())
@@ -208,6 +211,27 @@ impl RuntimeBackend for LinuxBackend {
         "linux-cgroup-v2"
     }
 
+    fn take_egress_denials(&self, id: &str) -> Vec<(String, String)> {
+        let path = self
+            .state_store
+            .root()
+            .join("mediated")
+            .join(format!("{id}.egress.jsonl"));
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        let _ = std::fs::remove_file(&path);
+        text.lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|v| {
+                Some((
+                    v.get("destination")?.as_str()?.to_string(),
+                    v.get("reason")?.as_str()?.to_string(),
+                ))
+            })
+            .collect()
+    }
+
     fn run(&self, id: &str, bundle: &Path, resolved: &ResolvedRunSpec) -> Result<ExecutionResult> {
         let start_time = Instant::now();
         // Become a child subreaper so when intermediate `boxlet __init` exits after forking
@@ -227,6 +251,7 @@ impl RuntimeBackend for LinuxBackend {
             &resolved.oci_spec,
             &resolved.resources,
             Some(resolved.network),
+            resolved.egress.clone(),
             resolved.no_new_privs,
             resolved.capabilities.clone(),
             Some(resolved.seccomp.clone()),
@@ -292,6 +317,8 @@ impl RuntimeBackend for LinuxBackend {
         if let Err(err) = self.cgroup.remove_cgroup(id) {
             warnings.push(format!("cgroup remove warning: {err}"));
         }
+        // ADR-018: tear down mediated networking (proxy process, veth, nft).
+        netmediated::detach(id);
         if let Err(err) = self.state_store.delete(id, true) {
             warnings.push(format!("state delete warning: {err}"));
         }
@@ -334,6 +361,7 @@ impl LinuxBackend {
         spec: &Spec,
         limits: &ResourceLimits,
         network_override: Option<crate::policy::NetworkMode>,
+        egress_policy: Option<crate::policy::EgressPolicy>,
         no_new_privs: bool,
         capabilities_override: Option<Vec<String>>,
         seccomp_policy: Option<crate::policy::SeccompPolicy>,
@@ -394,6 +422,11 @@ impl LinuxBackend {
             bind_mounts,
             tmpfs_mounts,
             wait_for_start_fifo: start_fifo_path,
+            dns_servers: if netmediated::is_mediated(network_override) {
+                vec![netmediated::guest_dns_addr(id).to_string()]
+            } else {
+                Vec::new()
+            },
             pid_pipe_write_fd: pid_w.as_raw_fd(),
             ack_pipe_read_fd: ack_r.as_raw_fd(),
             ready_pipe_write_fd: ready_w.as_raw_fd(),
@@ -459,6 +492,13 @@ impl LinuxBackend {
 
         // Reap intermediate helper process.
         let _ = child.wait();
+
+        // ADR-018: attach mediated networking before the ack releases PID 1
+        // into pivot_root/exec. Failure aborts the run (fail-closed).
+        if netmediated::is_mediated(network_override) {
+            let egress = egress_policy.clone().unwrap_or_default();
+            netmediated::attach(id, pid1, &egress, self.state_store.root())?;
+        }
 
         // Attach container PID 1 to cgroup v2 and transition state to Created.
         self.cgroup.attach_pid(id, pid1)?;

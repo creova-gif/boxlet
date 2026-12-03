@@ -576,6 +576,7 @@ impl MicroVmBackend {
                 Some(resolved.resources.io_max.clone())
             },
             network: Some(resolved.network),
+            egress: resolved.egress.clone(),
             no_new_privs: Some(resolved.no_new_privs),
             capabilities: resolved.capabilities.clone(),
             seccomp: Some(resolved.seccomp.clone()),

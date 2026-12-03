@@ -38,7 +38,7 @@ pub(crate) fn build_unshare_flags(
 
     if let Some(net_mode) = network_override {
         match net_mode {
-            NetworkMode::None => flags |= CloneFlags::CLONE_NEWNET,
+            NetworkMode::None | NetworkMode::Mediated => flags |= CloneFlags::CLONE_NEWNET,
             NetworkMode::Host => flags.remove(CloneFlags::CLONE_NEWNET),
         }
     }

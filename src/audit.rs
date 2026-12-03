@@ -80,6 +80,15 @@ pub enum AuditEvent {
         /// Cleanup outcome.
         cleanup: CleanupStatus,
     },
+    /// A mediated-networking egress attempt was denied by policy (ADR-018).
+    EgressDenied {
+        /// Container identifier.
+        container_id: String,
+        /// Denied destination (`domain`, `ip:port`, or raw token).
+        destination: String,
+        /// Human-readable deny reason.
+        reason: String,
+    },
     /// A parallel multi-branch evaluation batch completed (`boxlet branch-run`).
     BranchBatchCompleted {
         /// Total number of candidate branches evaluated.
@@ -117,6 +126,9 @@ pub struct AuditSummary {
     pub timed_out_count: usize,
     /// Number of runs where `violations.oom_killed` was true.
     pub oom_killed_count: usize,
+    /// Number of `egress_denied` events across the ledger (ADR-018).
+    #[serde(default)]
+    pub egress_denied_count: usize,
     /// Total `branch_batch_completed` events.
     pub branch_batches_completed: usize,
     /// Total candidate branches evaluated across all `branch_batch_completed` events.
@@ -711,6 +723,9 @@ impl JsonlAuditLogger {
                     if let Some(winner) = promoted_branch_id {
                         summary.promoted_winners.push(winner);
                     }
+                }
+                AuditEvent::EgressDenied { .. } => {
+                    summary.egress_denied_count += 1;
                 }
                 AuditEvent::ContainerCreated { .. }
                 | AuditEvent::ContainerStarted { .. }

@@ -13,6 +13,7 @@ pub mod image;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 pub mod microvm;
+pub mod netproxy;
 pub mod oci;
 pub mod policy;
 pub mod receipt;
@@ -40,12 +41,18 @@ pub use image::{
 #[cfg(target_os = "linux")]
 pub use linux::overlay::{inspect_upper_diff, OverlayDirs, OverlayRootfsProvider};
 #[cfg(target_os = "linux")]
+pub use linux::tproxy::{proxy_main, ProxyArgs};
+#[cfg(target_os = "linux")]
 pub use linux::LinuxBackend;
 pub use microvm::{FirecrackerVmSpec, LibkrunVmSpec, MicroVmBackend, MicroVmConfig, VmmDriver};
+pub use netproxy::{
+    credential_headers_for, decide_tcp, decide_udp, endpoint_matches, parse_http_host,
+    parse_tls_sni, EgressDecision,
+};
 pub use oci::BundleBuilder;
 pub use policy::{
-    build_default_seccomp_profile, load_seccomp_profile, BindMountSpec, IoMaxRule, PsiMetrics,
-    TmpfsMountSpec,
+    build_default_seccomp_profile, load_seccomp_profile, BindMountSpec, CredentialRule,
+    EgressEndpoint, EgressPolicy, EgressProto, IngressRule, IoMaxRule, PsiMetrics, TmpfsMountSpec,
 };
 pub use receipt::{
     boxlet_home, build_checkpoint, build_receipt, checkpoint_mismatches, cost_events_from_records,

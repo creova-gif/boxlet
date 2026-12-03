@@ -46,6 +46,10 @@ pub(crate) struct InitConfig {
     #[serde(default)]
     pub tmpfs_mounts: Vec<crate::policy::TmpfsMountSpec>,
     pub wait_for_start_fifo: Option<PathBuf>,
+    /// DNS servers written to `/etc/resolv.conf` after pivot_root (ADR-018:
+    /// mediated guests resolve through the sandbox gateway proxy IP).
+    #[serde(default)]
+    pub dns_servers: Vec<String>,
     pub pid_pipe_write_fd: RawFd,
     pub ack_pipe_read_fd: RawFd,
     pub ready_pipe_write_fd: RawFd,
@@ -145,6 +149,18 @@ fn container_pid1_main(
         &cfg.bind_mounts,
         &cfg.tmpfs_mounts,
     )?;
+
+    // 4b. Write /etc/resolv.conf when the run supplies mediated DNS servers.
+    if !cfg.dns_servers.is_empty() {
+        let mut resolv = String::from("# boxlet mediated DNS (ADR-018)\n");
+        for ns in &cfg.dns_servers {
+            resolv.push_str(&format!("nameserver {ns}\n"));
+        }
+        fs::write("/etc/resolv.conf", resolv).map_err(|err| BoxletError::Runtime {
+            subsystem: "init",
+            message: format!("failed to write /etc/resolv.conf: {err}"),
+        })?;
+    }
 
     // 5. Set working directory inside the pivoted rootfs.
     if let Some(process) = cfg.spec.process() {

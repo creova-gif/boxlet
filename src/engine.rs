@@ -356,6 +356,16 @@ impl<B: RuntimeBackend> Engine<B> {
         let base_spec = load_bundle_spec(bundle)?;
         let resolved = merge_policy_with_spec(&base_spec, policy)?;
         let result = self.backend.run(id, bundle, &resolved)?;
+        // ADR-018: fold mediated-networking denials into the audit chain.
+        if let Some(ref logger) = self.audit_logger {
+            for (destination, reason) in self.backend.take_egress_denials(id) {
+                let _ = logger.record(AuditEvent::EgressDenied {
+                    container_id: id.to_string(),
+                    destination,
+                    reason,
+                });
+            }
+        }
         let mut audit_record = None;
         if let Some(ref logger) = self.audit_logger {
             audit_record = Some(logger.record(AuditEvent::ContainerRunCompleted {

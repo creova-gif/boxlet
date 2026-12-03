@@ -41,6 +41,12 @@ pub trait RuntimeBackend: Send + Sync {
     fn backend_name(&self) -> &'static str {
         "unknown"
     }
+
+    /// Drains mediated-networking egress denials recorded during `run`
+    /// (ADR-018). Returns `(destination, reason)` pairs; default empty.
+    fn take_egress_denials(&self, _id: &str) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// Snapshot of cgroup v2 telemetry read prior to cgroup teardown.

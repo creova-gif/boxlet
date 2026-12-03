@@ -1,6 +1,6 @@
 # ADR-018: Mediated Networking — Per-Sandbox Netns, Egress Proxy, Credential Injection, Ingress
 
-- **Status:** Proposed
+- **Status:** Accepted (M2a implemented; M2b–M2d pending)
 - **Owner:** Justin Mafie
 - **Depends on:** ADR-009 (rootless namespaces), ADR-014 (guest agent contract), ADR-015 (serve control API), ADR-017 (receipts bind network policy), design doc `docs/designs/boxlet-v11-platform.md` (V11-M2)
 
@@ -176,6 +176,31 @@ Secrets live **only** in the proxy's memory (sourced from the run's
 
 Each phase is independently shippable; `Mediated` without its phase's
 features fails closed (e.g. M2a ignores UDP entirely = deny).
+
+### Implementation status (M2a)
+
+- `src/policy.rs`: `NetworkMode::Mediated`, `EgressPolicy`/`EgressEndpoint`/
+  `CredentialRule`/`IngressRule`, suffix-safe `domain_allowed`, validation.
+- `src/netproxy.rs`: platform-independent decision core — `decide_tcp`,
+  `decide_udp`, bounded TLS-SNI and HTTP-Host parsers, credential selection.
+- `src/linux/netmediated.rs`: `boxlet0` proxy netns + host uplink (NAT),
+  per-sandbox veth pair + /30 addressing, per-sandbox nftables tproxy table,
+  per-sandbox `boxlet __proxy` process; attach before PID 1 exec, detach at
+  teardown. Requires `ip`/`nft`/`nsenter` + `CAP_NET_ADMIN` (privileged path;
+  rootless userns variant is follow-up work).
+- `src/linux/tproxy.rs`: `IP_TRANSPARENT` listener, `SO_ORIGINAL_DST`
+  recovery, SNI/Host classification, allow→relay / deny→JSONL log, HTTP
+  credential injection on port 80, per-sandbox DNS bridge on
+  `<proxy_ip>:53` (allowlisted names only), credential broker on
+  `<proxy_ip>:8790` (`GET /v1/creds/<name>`).
+- Guest `/etc/resolv.conf` is written by `__init` to the sandbox gateway
+  (`dns_servers` in `InitConfig`).
+- `RuntimeBackend::take_egress_denials` drains the proxy's deny log into
+  `AuditEvent::EgressDenied` records post-run.
+- CLI: `boxlet run --network mediated --allow-domain … --allow-endpoint
+  IP:port[:tcp|udp|both] --egress-policy policy.json`.
+- Deferred within M2a: UDP endpoint relay (decide_udp exists; no tproxy UDP
+  rule yet — fails closed), serve ingress (M2d), VM backend (M2c).
 
 ## Alternatives Considered
 
