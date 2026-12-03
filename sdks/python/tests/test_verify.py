@@ -8,6 +8,7 @@ from boxlet_client import (
     BoxletError,
     build_template_index,
     compose_templates,
+    gc_snapshots,
     verify_receipt,
     verify_template,
 )
@@ -96,6 +97,30 @@ class TestVerifyHelpers(unittest.TestCase):
         self.assertEqual(index["templates"][0]["file"], "a.json")
         inv = self._invocations()[0]
         self.assertEqual(inv, ["template-index", "registry", "--json"])
+
+    def test_gc_snapshots_args_and_report(self):
+        report = gc_snapshots(
+            "snaps",
+            older_than=3600,
+            max_count=10,
+            max_bytes=1048576,
+            keep=["base"],
+            dry_run=True,
+        )
+        self.assertTrue(report["dry_run"])
+        self.assertEqual(report["removed"], ["old-snap"])
+        inv = self._invocations()[0]
+        self.assertEqual(
+            inv,
+            [
+                "snapshot-gc", "--dir", "snaps", "--json",
+                "--older-than", "3600",
+                "--max-count", "10",
+                "--max-bytes", "1048576",
+                "--keep", "base",
+                "--dry-run",
+            ],
+        )
 
     def test_compose_nonzero_exit_raises(self):
         # Point BOXLET_BIN at a stub that fails compose.

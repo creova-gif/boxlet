@@ -131,3 +131,22 @@ export declare function composeTemplates(
 export declare function buildTemplateIndex(
   directory: string,
 ): Promise<TemplateIndex>;
+
+export interface GcReport {
+  scanned: number;
+  removed: string[];
+  freed_bytes: number;
+  errors: string[];
+  dry_run: boolean;
+}
+
+export declare function gcSnapshots(
+  directory: string,
+  opts?: {
+    olderThan?: number;
+    maxCount?: number;
+    maxBytes?: number;
+    keep?: string[];
+    dryRun?: boolean;
+  },
+): Promise<GcReport>;

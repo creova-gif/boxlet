@@ -15,6 +15,7 @@ from .stdio import StdioClient
 from .verify import (
     build_template_index,
     compose_templates,
+    gc_snapshots,
     verify_receipt,
     verify_template,
 )
@@ -29,6 +30,7 @@ __all__ = [
     "build_template_index",
     "compose_templates",
     "default_socket_path",
+    "gc_snapshots",
     "verify_receipt",
     "verify_template",
 ]

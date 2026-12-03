@@ -104,6 +104,35 @@ def build_template_index(directory: str) -> dict[str, Any]:
     return _run_json([_boxlet_bin(), "template-index", directory, "--json"])
 
 
+def gc_snapshots(
+    directory: str,
+    *,
+    older_than: Optional[int] = None,
+    max_count: Optional[int] = None,
+    max_bytes: Optional[int] = None,
+    keep: Optional[list[str]] = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Run `boxlet snapshot-gc --dir <dir> --json`.
+
+    Returns the `GcReport` `{scanned, removed, freed_bytes, errors,
+    dry_run}`. Retention semantics match the CLI: TTL by directory mtime,
+    oldest-first `max_count`/`max_bytes` eviction, `keep` pins.
+    """
+    argv = [_boxlet_bin(), "snapshot-gc", "--dir", directory, "--json"]
+    if older_than is not None:
+        argv += ["--older-than", str(older_than)]
+    if max_count is not None:
+        argv += ["--max-count", str(max_count)]
+    if max_bytes is not None:
+        argv += ["--max-bytes", str(max_bytes)]
+    for k in keep or []:
+        argv += ["--keep", k]
+    if dry_run:
+        argv += ["--dry-run"]
+    return _run_json(argv)
+
+
 def verify_receipt(
     receipt: str,
     *,

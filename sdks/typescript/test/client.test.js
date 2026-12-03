@@ -14,6 +14,7 @@ import {
   buildTemplateIndex,
   composeTemplates,
   defaultSocketPath,
+  gcSnapshots,
   verifyReceipt,
   verifyTemplate,
 } from '../index.js';
@@ -284,6 +285,40 @@ test('buildTemplateIndex returns index manifest', async () => {
     assert.equal(index.templates[0].valid, true);
   } finally {
     delete process.env.BOXLET_BIN;
+  }
+});
+
+test('gcSnapshots returns GcReport', async () => {
+  const { chmodSync, writeFileSync, readFileSync, rmSync } = await import('node:fs');
+  const logFile = path.join(
+    path.dirname(new URL(import.meta.url).pathname),
+    '.stub_argv.jsonl',
+  );
+  chmodSync(STUB_BOXLET, 0o755);
+  writeFileSync(logFile, '');
+  process.env.BOXLET_BIN = STUB_BOXLET;
+  process.env.BOXLET_STUB_LOG = logFile;
+  try {
+    const report = await gcSnapshots('snaps', {
+      olderThan: 3600,
+      maxCount: 10,
+      keep: ['base'],
+      dryRun: true,
+    });
+    assert.equal(report.dry_run, true);
+    assert.deepEqual(report.removed, ['old-snap']);
+    const inv = JSON.parse(readFileSync(logFile, 'utf8').trim().split('\n')[0]);
+    assert.deepEqual(inv, [
+      'snapshot-gc', '--dir', 'snaps', '--json',
+      '--older-than', '3600',
+      '--max-count', '10',
+      '--keep', 'base',
+      '--dry-run',
+    ]);
+  } finally {
+    delete process.env.BOXLET_BIN;
+    delete process.env.BOXLET_STUB_LOG;
+    rmSync(logFile, { force: true });
   }
 });
 

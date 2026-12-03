@@ -26,6 +26,14 @@ elif argv and argv[0] == "verify":
     }))
 elif argv and argv[0] == "template-compose":
     print("composed template 'delta' -> composed.json")
+elif argv and argv[0] == "snapshot-gc":
+    print(json.dumps({
+        "scanned": 3,
+        "removed": ["old-snap"],
+        "freed_bytes": 4096,
+        "errors": [],
+        "dry_run": "--dry-run" in argv,
+    }))
 elif argv and argv[0] == "template-index":
     print(json.dumps({
         "schema": "boxlet-template-index/v1",

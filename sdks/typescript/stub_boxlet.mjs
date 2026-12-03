@@ -24,6 +24,14 @@ if (argv[0] === 'template-verify') {
 } else if (argv[0] === 'template-compose') {
   process.stdout.write("composed template 'delta' -> composed.json\n");
   process.exit(0);
+} else if (argv[0] === 'snapshot-gc') {
+  out = {
+    scanned: 3,
+    removed: ['old-snap'],
+    freed_bytes: 4096,
+    errors: [],
+    dry_run: argv.includes('--dry-run'),
+  };
 } else if (argv[0] === 'template-index') {
   process.stdout.write(
     JSON.stringify({
@@ -49,5 +57,5 @@ if (argv[0] === 'template-verify') {
   process.exit(2);
 }
 process.stdout.write(JSON.stringify(out) + '\n');
-// Mirror real verify: exit non-zero when invalid.
-process.exit(out.valid ? 0 : 1);
+// Mirror real verify: exit non-zero only when the report says invalid.
+process.exit(out.valid === false ? 1 : 0);

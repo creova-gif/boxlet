@@ -623,3 +623,20 @@ export function buildTemplateIndex(directory) {
   return boxletJson(['template-index', directory, '--json']);
 }
 
+/**
+ * Run `boxlet snapshot-gc --dir <dir> --json`.
+ * @param {string} directory snapshot base directory
+ * @param {{olderThan?: number, maxCount?: number, maxBytes?: number, keep?: string[], dryRun?: boolean}} [opts]
+ * @returns {Promise<{scanned: number, removed: string[], freed_bytes: number, errors: string[], dry_run: boolean}>}
+ */
+export function gcSnapshots(directory, opts = {}) {
+  /** @type {string[]} */
+  const argv = ['snapshot-gc', '--dir', directory, '--json'];
+  if (opts.olderThan !== undefined) argv.push('--older-than', String(opts.olderThan));
+  if (opts.maxCount !== undefined) argv.push('--max-count', String(opts.maxCount));
+  if (opts.maxBytes !== undefined) argv.push('--max-bytes', String(opts.maxBytes));
+  for (const k of opts.keep ?? []) argv.push('--keep', k);
+  if (opts.dryRun) argv.push('--dry-run');
+  return boxletJson(argv);
+}
+
