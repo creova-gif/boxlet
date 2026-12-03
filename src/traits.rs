@@ -54,6 +54,12 @@ pub trait RuntimeBackend: Send + Sync {
     fn take_ingress_events(&self, _id: &str) -> Vec<(u16, u16, String)> {
         Vec::new()
     }
+
+    /// Whether this backend can execute `NetworkMode::Mediated` runs with
+    /// working egress proxy plumbing (ADR-018/019). Default false.
+    fn supports_mediated(&self) -> bool {
+        false
+    }
 }
 
 /// Snapshot of cgroup v2 telemetry read prior to cgroup teardown.

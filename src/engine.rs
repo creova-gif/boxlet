@@ -181,7 +181,7 @@ struct PreparedBranch {
 /// Shared Boxlet execution engine parameterized over a single deep [`RuntimeBackend`].
 #[derive(Debug, Clone)]
 pub struct Engine<B: RuntimeBackend> {
-    backend: B,
+    pub(crate) backend: B,
     audit_logger: Option<JsonlAuditLogger>,
     receipt_dir: Option<PathBuf>,
 }

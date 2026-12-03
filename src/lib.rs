@@ -10,6 +10,7 @@ pub mod eval;
 pub mod fc;
 pub mod guestproto;
 pub mod image;
+pub mod isolation;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 pub mod microvm;
@@ -38,6 +39,7 @@ pub use image::{
     export_rootfs_tar, import_rootfs_tar, pack_oci_image_layout, unpack_oci_image_layout,
     OciImageLayoutReport, OciLayerDescriptor, RootfsArchiveReport,
 };
+pub use isolation::{IsolationConfig, IsolationReport, ProbeResult, ProbeStatus, ReproResult};
 #[cfg(target_os = "linux")]
 pub use linux::overlay::{inspect_upper_diff, OverlayDirs, OverlayRootfsProvider};
 #[cfg(target_os = "linux")]

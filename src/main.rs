@@ -379,6 +379,20 @@ enum Commands {
         /// Path to the OCI bundle directory containing `config.json`.
         bundle: PathBuf,
     },
+    /// Run the ADR-019 isolation probe battery and reproducibility checks.
+    Security {
+        /// Number of identical runs for the reproducibility check (`>= 1`).
+        #[arg(long, default_value_t = 3)]
+        repro: usize,
+        /// Emit the `IsolationReport` as JSON to stdout.
+        #[arg(long)]
+        json: bool,
+        /// Emit the report as a GitHub-Flavored Markdown table.
+        #[arg(long, conflicts_with = "json")]
+        markdown: bool,
+        /// Path to the OCI bundle directory containing `config.json`.
+        bundle: PathBuf,
+    },
     /// Scaffold a minimal OCI bundle directory (`config.json` + `rootfs` hierarchy).
     InitBundle {
         /// Shell command (`sh -c <CMD>`) to configure as the container entrypoint.
@@ -1511,6 +1525,53 @@ fn dispatch_platform(
                 );
             }
             Ok(ExitCode::SUCCESS)
+        }
+        Commands::Security {
+            repro,
+            json,
+            markdown,
+            bundle,
+        } => {
+            let cfg = boxlet::IsolationConfig {
+                repro_iterations: repro,
+            };
+            let report = engine.run_isolation_suite(&bundle, &cfg)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else if markdown {
+                print!("{}", report.to_markdown_table());
+            } else {
+                for p in &report.probes {
+                    println!(
+                        "{} {:<28} {} ({})",
+                        match p.status {
+                            boxlet::ProbeStatus::Pass => "PASS",
+                            boxlet::ProbeStatus::Fail => "FAIL",
+                            boxlet::ProbeStatus::Skip => "SKIP",
+                        },
+                        p.name,
+                        p.description,
+                        p.detail
+                    );
+                }
+                if let Some(r) = &report.reproducibility {
+                    println!(
+                        "REPRO {} runs identical={} sha256={}",
+                        r.iterations,
+                        r.identical,
+                        r.stdout_sha256.as_deref().unwrap_or("n/a")
+                    );
+                }
+                println!(
+                    "result: {} passed, {} failed, {} skipped (backend {})",
+                    report.passed, report.failed, report.skipped, report.backend
+                );
+            }
+            Ok(if report.ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         #[cfg(feature = "pull")]
         Commands::Pull { .. } => Ok(ExitCode::SUCCESS),

@@ -211,6 +211,10 @@ impl RuntimeBackend for LinuxBackend {
         "linux-cgroup-v2"
     }
 
+    fn supports_mediated(&self) -> bool {
+        crate::linux::netmediated::check_prerequisites().is_ok()
+    }
+
     fn take_egress_denials(&self, id: &str) -> Vec<(String, String)> {
         let path = self
             .state_store
