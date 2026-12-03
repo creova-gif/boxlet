@@ -1,6 +1,6 @@
 # ADR-021: Client SDKs and the Integration Surface
 
-- **Status:** Accepted (Python SDK implemented)
+- **Status:** Accepted (Python + TypeScript SDKs implemented)
 - **Date:** 2026-02-01
 - **Deciders:** Boxlet maintainers
 - **Related:** ADR-015 (serve transport), ADR-017 (receipts), ADR-020 (templates)
@@ -57,6 +57,11 @@ surface, no RPC framework, no generated stubs in v1.
   socket-mode-0600 boundary and error codes are the entire trust surface.
 - SDK releases track CLI semver; schema additions are additive-only
   (serde defaults) so old clients keep working.
-- Follow-ons: TypeScript SDK (same contract), `--stdio` mode in the
-  Python client, template verify helpers wrapping `template verify`,
-  receipt verification helper (`attest verify` parity) in SDK form.
+- `sdks/typescript/@boxlet/client` (implemented): zero-dependency ESM
+  package (`index.js` + `index.d.ts`), Node >= 18 via `node:http` over
+  `socketPath`; identical method surface and error semantics to the
+  Python SDK. Tests use `node --test` against an in-process stub UDS
+  server.
+- Follow-ons: `--stdio` mode in the Python/TS clients, template verify
+  helpers wrapping `template verify`, receipt verification helper
+  (`attest verify` parity) in SDK form.

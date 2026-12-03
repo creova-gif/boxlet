@@ -1,0 +1,124 @@
+// Tests for @boxlet/client against a stub HTTP-over-UDS server.
+// Run: node --test test/
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { BoxletClient, BoxletError, defaultSocketPath } from '../index.js';
+
+function makeRecord(runId = 'run_1-1', status = 'succeeded') {
+  return {
+    run_id: runId,
+    container_id: 'c_test',
+    status,
+    created_at: '2026-01-01T00:00:00Z',
+    started_at: '2026-01-01T00:00:01Z',
+    finished_at: '2026-01-01T00:00:02Z',
+    result: status === 'succeeded' ? { stdout_b64: 'aGk=', exit_code: 0 } : null,
+    error: null,
+  };
+}
+
+/**
+ * @param {(req: http.IncomingMessage, res: http.ServerResponse, body: Buffer) => void} handler
+ */
+async function withServer(handler, fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'boxlet-sdk-test-'));
+  const sockPath = path.join(dir, 'serve.sock');
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => handler(req, res, Buffer.concat(chunks)));
+  });
+  await new Promise((resolve) => server.listen(sockPath, resolve));
+  try {
+    await fn(sockPath);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const json = (res, status, obj) => {
+  const payload = JSON.stringify(obj);
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(payload);
+};
+
+test('healthz', async () => {
+  await withServer((req, res) => {
+    assert.equal(req.url, '/healthz');
+    json(res, 200, { status: 'ok', backend: 'unavailable', workers: 4 });
+  }, async (sock) => {
+    const client = new BoxletClient(sock);
+    const result = await client.healthz();
+    assert.equal(result.status, 'ok');
+    assert.equal(result.workers, 4);
+  });
+});
+
+test('submit and wait', async () => {
+  /** @type {any} */
+  let submitted = null;
+  await withServer((req, res, body) => {
+    if (req.method === 'POST' && req.url === '/runs') {
+      submitted = JSON.parse(body.toString());
+      return json(res, 202, makeRecord('run_9-1', 'queued'));
+    }
+    if (req.method === 'GET' && req.url === '/runs/run_9-1') {
+      return json(res, 200, makeRecord('run_9-1'));
+    }
+    if (req.method === 'GET' && req.url === '/runs/run_9-1/output?stream=stdout') {
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      return res.end('hi\n');
+    }
+    json(res, 404, { error: { code: 'invalid_request', message: 'no route', retryable: false } });
+  }, async (sock) => {
+    const client = new BoxletClient(sock);
+    const record = await client.submitRun('/b', {
+      id: 'run_9-1',
+      policy: { memory_bytes: 1024 },
+      timeout_secs: 30,
+    });
+    assert.equal(record.run_id, 'run_9-1');
+    assert.equal(record.status, 'queued');
+    assert.equal(submitted.id, 'run_9-1');
+    assert.equal(submitted.timeout_secs, 30);
+
+    const done = await client.wait('run_9-1', { timeoutMs: 5000 });
+    assert.equal(done.status, 'succeeded');
+    assert.equal((await client.output('run_9-1')).toString(), 'hi\n');
+  });
+});
+
+test('error envelope raises BoxletError', async () => {
+  await withServer((req, res) => {
+    json(res, 404, {
+      error: { code: 'run_not_found', message: 'unknown', retryable: false },
+    });
+  }, async (sock) => {
+    const client = new BoxletClient(sock);
+    await assert.rejects(
+      () => client.getRun('run_nope'),
+      (e) => e instanceof BoxletError && e.code === 'run_not_found',
+    );
+  });
+});
+
+test('transport error', async () => {
+  const client = new BoxletClient('/nonexistent/serve.sock', { timeoutMs: 1000 });
+  await assert.rejects(
+    () => client.healthz(),
+    (e) => e instanceof BoxletError && e.code === 'transport_error' && e.retryable,
+  );
+});
+
+test('default socket path', () => {
+  const expected = process.env.XDG_RUNTIME_DIR
+    ? path.join(process.env.XDG_RUNTIME_DIR, 'boxlet', 'serve.sock')
+    : `/tmp/boxlet-${process.getuid()}/serve.sock`;
+  assert.equal(defaultSocketPath(), expected);
+});

@@ -1,0 +1,69 @@
+// Type declarations for @boxlet/client (mirrors index.js JSDoc).
+
+export type RunStatusValue = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+export declare const RunStatus: Readonly<{
+  QUEUED: 'queued';
+  RUNNING: 'running';
+  SUCCEEDED: 'succeeded';
+  FAILED: 'failed';
+  CANCELLED: 'cancelled';
+}>;
+
+export interface ApiError {
+  code: string;
+  message: string;
+  retryable: boolean;
+}
+
+export interface RunRecord {
+  run_id: string;
+  container_id: string;
+  status: RunStatusValue;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  cancel_requested?: boolean;
+  result?: Record<string, unknown> | null;
+  receipt?: Record<string, unknown> | null;
+  error?: ApiError | null;
+}
+
+export declare class BoxletError extends Error {
+  code: string;
+  retryable: boolean;
+  constructor(code: string, message: string, retryable?: boolean);
+}
+
+export declare function defaultSocketPath(): string;
+
+export interface Healthz {
+  status: string;
+  backend: string;
+  workers: number;
+}
+
+export interface SubmitRunOptions {
+  id?: string;
+  policy?: Record<string, unknown>;
+  timeout_secs?: number;
+}
+
+export interface WaitOptions {
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+}
+
+export declare class BoxletClient {
+  constructor(socketPath?: string, opts?: { timeoutMs?: number });
+  readonly socketPath: string;
+  readonly timeoutMs: number;
+
+  healthz(): Promise<Healthz>;
+  submitRun(bundle: string, opts?: SubmitRunOptions): Promise<RunRecord>;
+  getRun(runId: string): Promise<RunRecord>;
+  cancelRun(runId: string): Promise<RunRecord>;
+  output(runId: string, stream?: 'stdout' | 'stderr'): Promise<Buffer>;
+  artifacts(runId: string): Promise<Record<string, unknown>>;
+  wait(runId: string, opts?: WaitOptions): Promise<RunRecord>;
+}
