@@ -75,6 +75,7 @@ pub fn run_doctor(state_root: &Path, cgroup_parent: &Path) -> DoctorReport {
         check_root_privileges(),
         check_cgroup_v2(cgroup_parent),
         check_seccomp_arch(),
+        check_mediated_networking(),
     ];
 
     let overall_ready = checks.iter().all(|c| c.status != DoctorStatus::Fail);
@@ -263,6 +264,55 @@ fn check_cgroup_v2(cgroup_parent: &Path) -> DoctorCheck {
     }
 }
 
+/// Probes the binaries required by `--network mediated` (ADR-018): `ip`,
+/// `nft`, `nsenter`. Warn-level — mediated networking is opt-in, so missing
+/// prerequisites must not fail `overall_ready` for standard runs.
+#[cfg(target_os = "linux")]
+fn check_mediated_networking() -> DoctorCheck {
+    let mut missing = Vec::new();
+    for bin in ["ip", "nft", "nsenter"] {
+        let found = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("command -v {bin}"))
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !found {
+            missing.push(bin);
+        }
+    }
+    if missing.is_empty() {
+        DoctorCheck {
+            name: "mediated_networking".to_string(),
+            status: DoctorStatus::Pass,
+            detail: "iproute2 + nftables + nsenter present for --network mediated".to_string(),
+            remediation: None,
+        }
+    } else {
+        DoctorCheck {
+            name: "mediated_networking".to_string(),
+            status: DoctorStatus::Warn,
+            detail: format!(
+                "mediated networking prerequisites missing: {}",
+                missing.join(", ")
+            ),
+            remediation: Some(
+                "Install iproute2 and nftables to use --network mediated".to_string(),
+            ),
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn check_mediated_networking() -> DoctorCheck {
+    DoctorCheck {
+        name: "mediated_networking".to_string(),
+        status: DoctorStatus::Warn,
+        detail: "mediated networking requires a Linux host (netns/nftables)".to_string(),
+        remediation: Some("Run on Linux to use --network mediated".to_string()),
+    }
+}
+
 fn check_seccomp_arch() -> DoctorCheck {
     let arch = std::env::consts::ARCH;
     if arch == "x86_64" || arch == "aarch64" {
@@ -307,7 +357,7 @@ mod tests {
 
         assert_eq!(report.host_os, std::env::consts::OS);
         assert_eq!(report.host_arch, std::env::consts::ARCH);
-        assert_eq!(report.checks.len(), 5);
+        assert_eq!(report.checks.len(), 6);
 
         let names: Vec<&str> = report.checks.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
@@ -317,7 +367,8 @@ mod tests {
                 "kernel_version",
                 "root_privileges",
                 "cgroup_v2",
-                "seccomp_arch"
+                "seccomp_arch",
+                "mediated_networking"
             ]
         );
         assert!(report.checks[0].detail.contains("/run/boxlet"));
