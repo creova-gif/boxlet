@@ -64,4 +64,8 @@ valid artifacts, just unverified — matching OCI's unsigned-manifest model).
   wins), and the output records `boxlet.base_template_sha256` provenance.
   Both inputs are signature-verified before composing — a tampered signed
   input aborts — and the composed artifact is unsigned pending
-  `template-sign`. Remaining follow-on: template registry index.
+  `template-sign`. `boxlet template-index <dir> [-o index.json]`
+  (implemented) emits a `boxlet-template-index/v1` manifest over a
+  template directory — per-file sha256, parse/verify status, `key_id`,
+  and failed check names — completing the registry/distribution story:
+  publish a directory + index, consumers verify entries before use.
