@@ -1,6 +1,6 @@
 # ADR-018: Mediated Networking — Per-Sandbox Netns, Egress Proxy, Credential Injection, Ingress
 
-- **Status:** Accepted (M2a implemented; M2b–M2d pending)
+- **Status:** Accepted (M2a + M2b implemented; M2c–M2d pending)
 - **Owner:** Justin Mafie
 - **Depends on:** ADR-009 (rootless namespaces), ADR-014 (guest agent contract), ADR-015 (serve control API), ADR-017 (receipts bind network policy), design doc `docs/designs/boxlet-v11-platform.md` (V11-M2)
 
@@ -199,8 +199,20 @@ features fails closed (e.g. M2a ignores UDP entirely = deny).
   `AuditEvent::EgressDenied` records post-run.
 - CLI: `boxlet run --network mediated --allow-domain … --allow-endpoint
   IP:port[:tcp|udp|both] --egress-policy policy.json`.
-- Deferred within M2a: UDP endpoint relay (decide_udp exists; no tproxy UDP
-  rule yet — fails closed), serve ingress (M2d), VM backend (M2c).
+- Deferred within M2a: serve ingress (M2d), VM backend (M2c).
+
+### Implementation status (M2b — UDP endpoint relay)
+
+- Per-sandbox nftables table gained a UDP tproxy rule mirroring TCP
+  (`src/linux/netmediated.rs`).
+- `src/linux/tproxy.rs`: `IP_TRANSPARENT` + `IP_RECVORIGDSTADDR` UDP socket
+  recovers each datagram's original destination via `recvmsg` cmsg;
+  `decide_udp` enforces literal `allow_endpoints` only (denies logged once
+  per destination). Allowed flows get a connected upstream socket plus an
+  `IP_TRANSPARENT` reply socket bound to the original `ip:port`, so guest
+  replies appear from the expected source — connected UDP sockets work.
+  IPv4 only in v1; flows are per `(orig_dst, guest)` pair.
+- DNS bridge shipped early in M2a (`<proxy_ip>:53`, allowlisted names only).
 
 ## Alternatives Considered
 

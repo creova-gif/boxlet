@@ -14,16 +14,18 @@
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::{BoxletError, Result};
 use crate::netproxy::{
-    credential_headers_for, decide_tcp, parse_http_host, parse_tls_sni, EgressDecision,
+    credential_headers_for, decide_tcp, decide_udp, parse_http_host, parse_tls_sni, EgressDecision,
 };
 use crate::policy::EgressPolicy;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
 const PEEK_CAP: usize = 16 * 1024;
 const PEEK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -326,6 +328,234 @@ fn inject_http_credentials(client: &TcpStream, upstream: &TcpStream, headers: &[
     // the clones share the same fd, so the originals resume post-head.
 }
 
+/// Binds the IP_TRANSPARENT UDP tproxy socket on `0.0.0.0:port` with
+/// `IP_RECVORIGDSTADDR` so each datagram carries its original destination.
+fn bind_tproxy_udp(port: u16) -> Result<UdpSocket> {
+    let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))
+        .map_err(|e| runtime_err(format!("udp tproxy bind 0.0.0.0:{port} failed: {e}")))?;
+    setsockopt_int(sock.as_raw_fd(), libc::IPPROTO_IP, libc::IP_TRANSPARENT, 1)?;
+    setsockopt_int(
+        sock.as_raw_fd(),
+        libc::IPPROTO_IP,
+        libc::IP_RECVORIGDSTADDR,
+        1,
+    )?;
+    Ok(sock)
+}
+
+const IP_ORIGDSTADDR: i32 = 20;
+
+/// Receives one datagram plus its original destination (tproxy) and source.
+/// Returns `(payload, orig_dst, guest_addr)`.
+fn recv_udp_tproxy(sock: &UdpSocket, buf: &mut [u8]) -> Option<(usize, SocketAddr, SocketAddr)> {
+    // SAFETY: recvmsg into caller-provided buffers; all pointers valid for the call.
+    unsafe {
+        let mut iov = libc::iovec {
+            iov_base: buf.as_mut_ptr() as *mut libc::c_void,
+            iov_len: buf.len(),
+        };
+        let mut name: libc::sockaddr_in = std::mem::zeroed();
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_name = &mut name as *mut libc::sockaddr_in as *mut libc::c_void;
+        msg.msg_namelen = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        let mut cbuf = [0u8; 64];
+        msg.msg_control = cbuf.as_mut_ptr() as *mut libc::c_void;
+        msg.msg_controllen = cbuf.len();
+
+        let n = libc::recvmsg(sock.as_raw_fd(), &mut msg, 0);
+        if n <= 0 {
+            return None;
+        }
+        let guest = sockaddr_in_to_addr(&name)?;
+
+        // Walk the control buffer for IP_ORIGDSTADDR (type 20, level IPPROTO_IP).
+        let mut orig: Option<SocketAddr> = None;
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            let hdr = &*cmsg;
+            if hdr.cmsg_level == libc::IPPROTO_IP && hdr.cmsg_type == IP_ORIGDSTADDR {
+                let data = libc::CMSG_DATA(cmsg) as *const libc::sockaddr_in;
+                orig = sockaddr_in_to_addr(&*data);
+                break;
+            }
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+        orig.map(|o| (n as usize, o, guest))
+    }
+}
+
+fn sockaddr_in_to_addr(addr: &libc::sockaddr_in) -> Option<SocketAddr> {
+    if addr.sin_family != libc::AF_INET as libc::sa_family_t {
+        return None;
+    }
+    let ip = Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr));
+    Some(SocketAddr::new(IpAddr::V4(ip), u16::from_be(addr.sin_port)))
+}
+
+/// Per-(orig-dst, guest) UDP flow: upstream socket (connected to the real
+/// destination) plus a transparent reply socket bound to the original
+/// destination so guests see replies from the expected source address.
+struct UdpFlow {
+    upstream: Arc<UdpSocket>,
+    reply: Arc<UdpSocket>,
+    guest: SocketAddr,
+}
+
+type UdpFlowMap = HashMap<(SocketAddr, SocketAddr), Arc<UdpFlow>>;
+
+static UDP_FLOWS: Mutex<Option<UdpFlowMap>> = Mutex::new(None);
+static UDP_DENIED: Mutex<Option<HashSet<SocketAddr>>> = Mutex::new(None);
+
+fn udp_flows() -> std::sync::MutexGuard<'static, Option<UdpFlowMap>> {
+    UDP_FLOWS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn udp_denied() -> std::sync::MutexGuard<'static, Option<HashSet<SocketAddr>>> {
+    UDP_DENIED.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Creates the upstream + transparent reply socket pair for one UDP flow.
+fn make_udp_flow(orig_dst: SocketAddr, guest: SocketAddr) -> Result<Arc<UdpFlow>> {
+    let upstream = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .map_err(|e| runtime_err(format!("udp upstream bind failed: {e}")))?;
+    upstream
+        .connect(orig_dst)
+        .map_err(|e| runtime_err(format!("udp upstream connect {orig_dst} failed: {e}")))?;
+
+    // Reply socket spoofs the original destination as its source address.
+    // IP_TRANSPARENT must be set before bind() so the nonlocal addr is allowed —
+    // std UdpSocket can't setsockopt pre-bind, so build it via libc.
+    let reply_fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
+    if reply_fd < 0 {
+        return Err(runtime_err(format!(
+            "udp reply socket() failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let one: libc::c_int = 1;
+    // SAFETY: valid fd, standard setsockopt.
+    let rc = unsafe {
+        libc::setsockopt(
+            reply_fd,
+            libc::IPPROTO_IP,
+            libc::IP_TRANSPARENT,
+            &one as *const libc::c_int as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        unsafe { libc::close(reply_fd) };
+        return Err(runtime_err(format!(
+            "udp reply IP_TRANSPARENT failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let IpAddr::V4(v4) = orig_dst.ip() else {
+        unsafe { libc::close(reply_fd) };
+        return Err(runtime_err("udp relay is ipv4-only in v1"));
+    };
+    let mut bind_addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+    bind_addr.sin_family = libc::AF_INET as libc::sa_family_t;
+    bind_addr.sin_addr.s_addr = u32::from_be(v4.to_bits()).to_be();
+    bind_addr.sin_port = orig_dst.port().to_be();
+    // SAFETY: bind_addr is a valid sockaddr_in for its family/len.
+    let rc = unsafe {
+        libc::bind(
+            reply_fd,
+            &bind_addr as *const libc::sockaddr_in as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        unsafe { libc::close(reply_fd) };
+        return Err(runtime_err(format!(
+            "udp reply transparent bind {orig_dst} failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: reply_fd is a valid owned socket fd.
+    let reply = unsafe { UdpSocket::from_raw_fd(reply_fd) };
+
+    Ok(Arc::new(UdpFlow {
+        upstream: Arc::new(upstream),
+        reply: Arc::new(reply),
+        guest,
+    }))
+}
+
+/// Handles one inbound tproxied UDP datagram.
+fn handle_udp_packet(sock: &UdpSocket, egress: &EgressPolicy, log: &Arc<DenyLog>, buf: &mut [u8]) {
+    let Some((n, orig_dst, guest)) = recv_udp_tproxy(sock, buf) else {
+        return;
+    };
+    let payload = &buf[..n];
+    let ip = orig_dst.ip();
+    match decide_udp(egress, &ip, orig_dst.port()) {
+        EgressDecision::Allow => {
+            let key = (orig_dst, guest);
+            let flow = {
+                let mut flows = udp_flows();
+                let map = flows.get_or_insert_with(HashMap::new);
+                match map.get(&key) {
+                    Some(f) => f.clone(),
+                    None => match make_udp_flow(orig_dst, guest) {
+                        Ok(f) => {
+                            map.insert(key, f.clone());
+                            spawn_udp_reply_thread(f.clone(), log.clone());
+                            f
+                        }
+                        Err(e) => {
+                            log.record(&orig_dst.to_string(), &format!("flow setup: {e}"));
+                            return;
+                        }
+                    },
+                }
+            };
+            let _ = flow.upstream.send(payload);
+        }
+        EgressDecision::Deny {
+            destination,
+            reason,
+        } => {
+            // Log each denied destination once per proxy lifetime.
+            let mut denied = udp_denied();
+            let set = denied.get_or_insert_with(HashSet::new);
+            if set.insert(orig_dst) {
+                log.record(&destination, &reason);
+            }
+        }
+    }
+}
+
+/// Relays upstream replies back to the guest via the transparent reply socket.
+fn spawn_udp_reply_thread(flow: Arc<UdpFlow>, _log: Arc<DenyLog>) {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 65535];
+        loop {
+            match flow.upstream.recv(&mut buf) {
+                Ok(0) => continue,
+                Ok(n) => {
+                    if flow.reply.send_to(&buf[..n], flow.guest).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+/// ADR-018 M2b: UDP endpoint relay loop (tproxy UDP → decide_udp → relay).
+fn run_udp_relay(port: u16, egress: EgressPolicy, log: Arc<DenyLog>) -> Result<()> {
+    let sock = bind_tproxy_udp(port)?;
+    let mut buf = vec![0u8; 65535];
+    loop {
+        handle_udp_packet(&sock, &egress, &log, &mut buf);
+    }
+}
+
 /// Minimal DNS question-name extractor (returns lowercase qname without root dot).
 fn dns_query_name(packet: &[u8]) -> Option<String> {
     if packet.len() < 12 {
@@ -488,6 +718,16 @@ pub fn proxy_main(args: ProxyArgs) -> Result<()> {
         let bind = args.bind_ip;
         std::thread::spawn(move || {
             let _ = run_cred_broker(bind, egress_cred, CRED_BROKER_PORT);
+        });
+    }
+
+    // ADR-018 M2b: UDP endpoint relay on the same tproxy port.
+    {
+        let egress_udp = egress.clone();
+        let log_udp = log.clone();
+        let port = args.port;
+        std::thread::spawn(move || {
+            let _ = run_udp_relay(port, egress_udp, log_udp);
         });
     }
 

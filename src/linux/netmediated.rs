@@ -369,6 +369,32 @@ pub fn attach(
         "set",
         &format!("0x{FW_MARK:x}"),
     ])?;
+    // M2b: UDP flows are tproxied to the same port; the proxy relays only
+    // literal allow_endpoints entries (decide_udp) — everything else drops.
+    ns_exec(&[
+        "nft",
+        "add",
+        "rule",
+        "ip",
+        &net.nft_table,
+        "prerouting",
+        "iifname",
+        &net.veth_host,
+        "ip",
+        "protocol",
+        "udp",
+        "ip",
+        "daddr",
+        "!=",
+        net.proxy_ip.as_str(),
+        "tproxy",
+        "to",
+        &format!(":{}", net.proxy_port),
+        "meta",
+        "mark",
+        "set",
+        &format!("0x{FW_MARK:x}"),
+    ])?;
 
     // Spawn the per-sandbox transparent proxy inside boxlet0.
     let current_exe =
