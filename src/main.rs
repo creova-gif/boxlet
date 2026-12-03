@@ -253,6 +253,10 @@ enum Commands {
         /// Emit the full structured `ExecutionResult` as JSON to stdout.
         #[arg(long)]
         json: bool,
+        /// Verify-then-run a `boxlet-template/v1` file (ADR-020). The template's
+        /// embedded policy is the base; explicit flags override it field-wise.
+        #[arg(long)]
+        template: Option<PathBuf>,
         /// Path to the OCI bundle directory containing `config.json`.
         bundle: PathBuf,
     },
@@ -1423,10 +1427,11 @@ fn dispatch_platform(
             timeout,
             max_output_bytes,
             json,
+            template,
             bundle,
         } => {
             let container_id = id.unwrap_or_else(generate_container_id);
-            let policy = build_execution_policy(
+            let mut policy = build_execution_policy(
                 memory.as_deref(),
                 cpus,
                 pids,
@@ -1445,6 +1450,36 @@ fn dispatch_platform(
                 timeout,
                 max_output_bytes,
             )?;
+
+            if let Some(template_path) = template {
+                let tpl = boxlet::template::read_template(&template_path)?;
+                let report = boxlet::template::verify_template(&tpl, Some(&bundle), None);
+                if !report.valid {
+                    let failures: Vec<String> = report
+                        .checks
+                        .iter()
+                        .filter(|(_, ok, _)| !ok)
+                        .map(|(name, _, detail)| format!("{name}: {detail}"))
+                        .collect();
+                    return Err(BoxletError::InvalidPolicy {
+                        reason: format!(
+                            "template '{}' failed verification: {}",
+                            template_path.display(),
+                            failures.join("; ")
+                        ),
+                    });
+                }
+                if tpl.signature.is_none() {
+                    eprintln!(
+                        "warning: template '{}' is unsigned — integrity unverified",
+                        template_path.display()
+                    );
+                }
+                if let Some(tpl_policy) = tpl.policy {
+                    policy = merge_template_policy(policy, tpl_policy);
+                    policy.validate()?;
+                }
+            }
 
             let result = engine.run(&container_id, &bundle, &policy)?;
             if json {
@@ -1790,6 +1825,32 @@ fn build_execution_policy(
     }
     policy.validate()?;
     Ok(policy)
+}
+
+/// Merges a template-embedded policy under CLI-built overrides: every `Some`
+/// field on `cli` wins; `None` fields inherit from the template (ADR-020).
+#[cfg(target_os = "linux")]
+fn merge_template_policy(cli: ExecutionPolicy, template: ExecutionPolicy) -> ExecutionPolicy {
+    ExecutionPolicy {
+        memory_bytes: cli.memory_bytes.or(template.memory_bytes),
+        cpus: cli.cpus.or(template.cpus),
+        pids_limit: cli.pids_limit.or(template.pids_limit),
+        io_max: cli.io_max.or(template.io_max),
+        network: cli.network.or(template.network),
+        no_new_privs: cli.no_new_privs.or(template.no_new_privs),
+        capabilities: cli.capabilities.or(template.capabilities),
+        seccomp: cli.seccomp.or(template.seccomp),
+        timeout: cli.timeout.or(template.timeout),
+        max_output_bytes: cli.max_output_bytes.or(template.max_output_bytes),
+        max_concurrency: cli.max_concurrency.or(template.max_concurrency),
+        nofile_limit: cli.nofile_limit.or(template.nofile_limit),
+        bind_mounts: cli.bind_mounts.or(template.bind_mounts),
+        tmpfs_mounts: cli.tmpfs_mounts.or(template.tmpfs_mounts),
+        args_override: cli.args_override.or(template.args_override),
+        env_overrides: cli.env_overrides.or(template.env_overrides),
+        cwd_override: cli.cwd_override.or(template.cwd_override),
+        egress: cli.egress.or(template.egress),
+    }
 }
 
 /// Builds the `EgressPolicy` for `--network mediated` runs (ADR-018).
@@ -2503,6 +2564,28 @@ mod tests {
             } if mounts.len() == 2
         ));
 
+        Ok(())
+    }
+
+    #[test]
+    fn cli_run_parses_template_flag() -> Result<()> {
+        let run_cli = Cli::try_parse_from([
+            "boxlet",
+            "run",
+            "--template",
+            "/tmp/my-template.json",
+            "/tmp/bundle",
+        ])
+        .map_err(|err| BoxletError::InvalidPolicy {
+            reason: err.to_string(),
+        })?;
+        assert!(matches!(
+            run_cli.command,
+            Commands::Run {
+                template: Some(_),
+                ..
+            }
+        ));
         Ok(())
     }
 

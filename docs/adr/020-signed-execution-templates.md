@@ -52,5 +52,10 @@ valid artifacts, just unverified — matching OCI's unsigned-manifest model).
   OCI layouts where dedup/layering already exists.
 - `rootfs_manifest_sha256` hashing is O(files) — fine for verification,
   not a hot path; large images should verify once at pull/admission.
-- Follow-ons: template registry index, `boxlet run --template` that
-  verifies-then-runs atomically, template composition (base + delta).
+- `boxlet run --template <file> <bundle>` (implemented): verifies the
+  template signature and live bundle binding before executing; failed
+  verification aborts the run (`policy_invalid`). The template's embedded
+  policy is the base and explicit CLI flags override it field-wise;
+  unsigned templates run with a stderr warning (OCI unsigned-manifest
+  model). Remaining follow-ons: template registry index, template
+  composition (base + delta).
