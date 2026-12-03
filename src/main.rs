@@ -479,6 +479,18 @@ enum Commands {
         #[arg(short = 'o', long)]
         out: PathBuf,
     },
+    /// Build a `boxlet-template-index/v1` manifest over a directory of
+    /// template JSON files (ADR-020 registry index).
+    TemplateIndex {
+        /// Directory containing `*.json` template files.
+        dir: PathBuf,
+        /// Write the index JSON to this path instead of stdout.
+        #[arg(short = 'o', long)]
+        out: Option<PathBuf>,
+        /// Emit the full `TemplateIndex` JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Scaffold a minimal OCI bundle directory (`config.json` + `rootfs` hierarchy).
     InitBundle {
         /// Shell command (`sh -c <CMD>`) to configure as the container entrypoint.
@@ -1069,6 +1081,28 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 delta_tpl.name,
                 out.display()
             );
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::TemplateIndex { dir, out, json } => {
+            let index = boxlet::build_template_index(&dir)?;
+            let payload = serde_json::to_string_pretty(&index)?;
+            if let Some(ref path) = out {
+                std::fs::write(path, format!("{payload}\n")).map_err(|e| BoxletError::Runtime {
+                    subsystem: "template-index",
+                    message: format!("cannot write '{}': {e}", path.display()),
+                })?;
+            }
+            if json || out.is_none() {
+                println!("{payload}");
+            } else {
+                let invalid = index.templates.iter().filter(|t| !t.valid).count();
+                println!(
+                    "indexed {} templates from {} ({} invalid)",
+                    index.templates.len(),
+                    dir.display(),
+                    invalid
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
         #[cfg(feature = "pull")]
@@ -1852,7 +1886,8 @@ fn dispatch_platform(
         | Commands::TemplatePack { .. }
         | Commands::TemplateSign { .. }
         | Commands::TemplateVerify { .. }
-        | Commands::TemplateCompose { .. } => Ok(ExitCode::SUCCESS),
+        | Commands::TemplateCompose { .. }
+        | Commands::TemplateIndex { .. } => Ok(ExitCode::SUCCESS),
     }
 }
 

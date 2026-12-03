@@ -449,6 +449,107 @@ pub fn compose_templates(
     })
 }
 
+/// One entry in a [`TemplateIndex`] — a template file discovered in a
+/// registry directory, with its integrity status at index time.
+#[derive(Debug, Clone, Serialize)]
+pub struct TemplateIndexEntry {
+    /// Template name from the document.
+    pub name: String,
+    /// File name within the scanned directory.
+    pub file: String,
+    /// SHA-256 of the raw template file bytes.
+    pub sha256: String,
+    /// True when the file parsed as `boxlet-template/v1`.
+    pub parsed: bool,
+    /// True when `verify_template` (sans bundle binding) passed.
+    pub valid: bool,
+    /// `ed25519:<fingerprint>` when signed, else null.
+    pub key_id: Option<String>,
+    /// Failed check names when `valid` is false.
+    pub failed_checks: Vec<String>,
+}
+
+/// A `boxlet-template-index/v1` document: the discoverable manifest for a
+/// directory of templates (ADR-020 registry-index follow-on).
+#[derive(Debug, Clone, Serialize)]
+pub struct TemplateIndex {
+    /// Always `boxlet-template-index/v1`.
+    pub schema: String,
+    /// Index generation timestamp (unix ms).
+    pub generated_at_unix_ms: u64,
+    /// Scanned directory path (as given).
+    pub dir: String,
+    /// Per-file entries sorted by file name.
+    pub templates: Vec<TemplateIndexEntry>,
+}
+
+/// Scans `dir` for `*.json` template files and builds a [`TemplateIndex`].
+/// Unparseable files are recorded with `parsed: false` — the index is a
+/// report, not a gate; consumers decide policy.
+pub fn build_template_index(dir: &Path) -> Result<TemplateIndex> {
+    if !dir.is_dir() {
+        return Err(runtime_err(format!(
+            "template directory '{}' is not a directory",
+            dir.display()
+        )));
+    }
+    let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| runtime_err(format!("read_dir: {e}")))? {
+        let entry = entry.map_err(|e| runtime_err(format!("dir entry: {e}")))?;
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        files.push((name, path));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut entries = Vec::with_capacity(files.len());
+    for (file, path) in files {
+        let bytes =
+            fs::read(&path).map_err(|e| runtime_err(format!("read {}: {e}", path.display())))?;
+        let sha256 = sha256_hex(&bytes);
+        match read_template(&path) {
+            Ok(tpl) => {
+                let report = verify_template(&tpl, None, None);
+                entries.push(TemplateIndexEntry {
+                    name: tpl.name.clone(),
+                    file,
+                    sha256,
+                    parsed: true,
+                    valid: report.valid,
+                    key_id: tpl.signature.as_ref().map(|s| s.key_id.clone()),
+                    failed_checks: report
+                        .checks
+                        .iter()
+                        .filter(|(_, ok, _)| !ok)
+                        .map(|(n, _, _)| n.clone())
+                        .collect(),
+                });
+            }
+            Err(_) => {
+                entries.push(TemplateIndexEntry {
+                    name: String::new(),
+                    file,
+                    sha256,
+                    parsed: false,
+                    valid: false,
+                    key_id: None,
+                    failed_checks: vec!["parse".to_string()],
+                });
+            }
+        }
+    }
+
+    Ok(TemplateIndex {
+        schema: "boxlet-template-index/v1".to_string(),
+        generated_at_unix_ms: unix_ms_now(),
+        dir: dir.to_string_lossy().into_owned(),
+        templates: entries,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,6 +764,46 @@ mod tests {
         delta.name = "forged".to_string();
 
         assert!(compose_templates(&base, &delta).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn template_index_reports_validity() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("boxlet-tpli-{}", unix_ms_now()));
+        let _ = fs::remove_dir_all(&tmp);
+        make_bundle(&tmp)?;
+        let reg = tmp.join("registry");
+        fs::create_dir_all(&reg)?;
+
+        let good = pack_template(&tmp, "good-tpl", None)?;
+        write_template(&reg.join("a-good.json"), &good)?;
+        let mut bad = pack_template(&tmp, "bad-tpl", None)?;
+        bad.name = "forged".to_string();
+        // Unsigned forged still parses+verifies (no sig to break) — instead
+        // write a corrupt-JSON file to exercise the parse-failure path.
+        let _ = bad;
+        fs::write(reg.join("b-broken.json"), b"{not json")?;
+        fs::write(reg.join("c-notes.txt"), b"ignored")?;
+
+        let index = build_template_index(&reg)?;
+        assert_eq!(index.schema, "boxlet-template-index/v1");
+        assert_eq!(index.templates.len(), 2); // .txt skipped
+        let good_entry = index
+            .templates
+            .iter()
+            .find(|e| e.file == "a-good.json")
+            .expect("good entry");
+        assert!(good_entry.parsed && good_entry.valid);
+        assert_eq!(good_entry.name, "good-tpl");
+        let bad_entry = index
+            .templates
+            .iter()
+            .find(|e| e.file == "b-broken.json")
+            .expect("bad entry");
+        assert!(!bad_entry.parsed && !bad_entry.valid);
+        assert_eq!(bad_entry.failed_checks, vec!["parse".to_string()]);
 
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
