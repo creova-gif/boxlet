@@ -379,8 +379,9 @@ pub fn verify_template(
 /// - `policy` merges field-wise — every `Some` field in the delta wins,
 ///   unset fields inherit from the base (`merge_policies` semantics).
 /// - `annotations` merge with the delta winning; the composed artifact
-///   records `boxlet.base_template_sha256` = SHA-256 of the base's
-///   canonical (unsigned) bytes for provenance.
+///   records `boxlet.base_template_sha256` and
+///   `boxlet.delta_template_sha256` — SHA-256 of each input's canonical
+///   (unsigned) bytes — for provenance.
 /// - `signature` is cleared — the composed artifact is unsigned and must be
 ///   re-signed (`template sign`) like any packed template.
 ///
@@ -436,6 +437,11 @@ pub fn compose_templates(
     annotations.insert(
         "boxlet.base_template_sha256".to_string(),
         sha256_hex(&base_canonical),
+    );
+    let delta_canonical = template_canonical_bytes(delta)?;
+    annotations.insert(
+        "boxlet.delta_template_sha256".to_string(),
+        sha256_hex(&delta_canonical),
     );
 
     Ok(ExecutionTemplate {
@@ -691,11 +697,16 @@ mod tests {
             composed.annotations.get("env").map(String::as_str),
             Some("staging")
         );
-        // Provenance records the base canonical digest.
+        // Provenance records both input canonical digests.
         let base_digest = sha256_hex(&template_canonical_bytes(&base)?);
         assert_eq!(
             composed.annotations.get("boxlet.base_template_sha256"),
             Some(&base_digest)
+        );
+        let delta_digest = sha256_hex(&template_canonical_bytes(&delta)?);
+        assert_eq!(
+            composed.annotations.get("boxlet.delta_template_sha256"),
+            Some(&delta_digest)
         );
         // Composed artifact verifies (unsigned → valid).
         assert!(verify_template(&composed, Some(&tmp), None).valid);
