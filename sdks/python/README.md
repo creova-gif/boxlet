@@ -20,6 +20,20 @@ record = client.wait(run.run_id, timeout=120)
 print(record.status, client.output(run.run_id))
 ```
 
+## Transports
+
+- **`BoxletClient`** — HTTP/1.1 over the serve Unix socket (canonical).
+- **`StdioClient`** — line-delimited JSON-RPC 2.0 over a spawned
+  `boxlet serve --stdio` subprocess (`run.submit`/`run.get`/`run.cancel`),
+  for agent harnesses that embed boxlet as a child process:
+
+```python
+from boxlet_client import StdioClient
+
+with StdioClient() as client:  # spawns `boxlet serve --stdio`
+    run = client.submit_run("/path/to/bundle")
+```
+
 ## API surface
 
 | Method | Endpoint | Returns |

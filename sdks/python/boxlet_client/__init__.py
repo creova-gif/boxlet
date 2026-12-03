@@ -11,6 +11,7 @@ from .client import (
     RunStatus,
     default_socket_path,
 )
+from .stdio import StdioClient
 
 __all__ = [
     "ApiError",
@@ -18,6 +19,7 @@ __all__ = [
     "BoxletError",
     "RunRecord",
     "RunStatus",
+    "StdioClient",
     "default_socket_path",
 ]
 __version__ = "0.1.0"

@@ -62,6 +62,10 @@ surface, no RPC framework, no generated stubs in v1.
   `socketPath`; identical method surface and error semantics to the
   Python SDK. Tests use `node --test` against an in-process stub UDS
   server.
-- Follow-ons: `--stdio` mode in the Python/TS clients, template verify
-  helpers wrapping `template verify`, receipt verification helper
+- `StdioClient` in the Python SDK (implemented): line-delimited
+  JSON-RPC 2.0 over a spawned `boxlet serve --stdio` subprocess —
+  `run.submit`/`run.get`/`run.cancel` with domain-error mapping back to
+  `BoxletError`. Verified against the real binary.
+- Follow-ons: `--stdio` mode in the TS client, template verify helpers
+  wrapping `template verify`, receipt verification helper
   (`attest verify` parity) in SDK form.
