@@ -439,7 +439,7 @@ mod tests {
         // and load it via `load_key_from` — no BOXLET_HOME mutation.
         let key_dir = tmp.join("keys");
         fs::create_dir_all(&key_dir)?;
-        let mut rng = rand_core::OsRng;
+        let mut rng = getrandom::rand_core::UnwrapErr(getrandom::SysRng);
         let signing = ed25519_dalek::SigningKey::generate(&mut rng);
         let verifying = signing.verifying_key();
         fs::write(key_dir.join("signing.key"), signing.to_bytes())?;

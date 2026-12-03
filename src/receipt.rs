@@ -141,7 +141,7 @@ pub fn keygen(force: bool) -> Result<BoxletKey> {
         source,
     })?;
 
-    let mut rng = rand_core::OsRng;
+    let mut rng = getrandom::rand_core::UnwrapErr(getrandom::SysRng);
     let signing = SigningKey::generate(&mut rng);
     let seed = signing.to_bytes();
     let verifying = signing.verifying_key();
@@ -842,7 +842,7 @@ mod tests {
     use super::*;
 
     fn test_key() -> BoxletKey {
-        let mut rng = rand_core::OsRng;
+        let mut rng = getrandom::rand_core::UnwrapErr(getrandom::SysRng);
         let signing = SigningKey::generate(&mut rng);
         let verifying = signing.verifying_key();
         BoxletKey {
@@ -977,7 +977,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let key_path = dir.path().join("signing.key");
         let pub_path = dir.path().join("signing.pub");
-        let mut rng = rand_core::OsRng;
+        let mut rng = getrandom::rand_core::UnwrapErr(getrandom::SysRng);
         let signing = SigningKey::generate(&mut rng);
         fs::write(&key_path, signing.to_bytes()).unwrap();
         fs::write(&pub_path, hex_lower(signing.verifying_key().as_bytes())).unwrap();
