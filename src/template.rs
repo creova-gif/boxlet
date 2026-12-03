@@ -370,6 +370,85 @@ pub fn verify_template(
     report
 }
 
+/// Composes a delta template over a base template (ADR-020 base+delta).
+///
+/// The delta is a complete `boxlet-template/v1` document; the base supplies
+/// *defaults* only:
+///
+/// - `name`, `bundle` binding, and `created_at` come from the delta.
+/// - `policy` merges field-wise — every `Some` field in the delta wins,
+///   unset fields inherit from the base (`merge_policies` semantics).
+/// - `annotations` merge with the delta winning; the composed artifact
+///   records `boxlet.base_template_sha256` = SHA-256 of the base's
+///   canonical (unsigned) bytes for provenance.
+/// - `signature` is cleared — the composed artifact is unsigned and must be
+///   re-signed (`template sign`) like any packed template.
+///
+/// Both inputs are verified first: an input whose signature is present but
+/// invalid is rejected so composition cannot launder a tampered artifact.
+/// Unsigned inputs compose with the same trust level as `template verify`
+/// (valid artifact, unverified integrity).
+pub fn compose_templates(
+    base: &ExecutionTemplate,
+    delta: &ExecutionTemplate,
+) -> Result<ExecutionTemplate> {
+    for (label, tpl) in [("base", base), ("delta", delta)] {
+        if tpl.schema != TEMPLATE_SCHEMA {
+            return Err(BoxletError::InvalidPolicy {
+                reason: format!(
+                    "{label} template schema '{}' is not '{TEMPLATE_SCHEMA}'",
+                    tpl.schema
+                ),
+            });
+        }
+        let report = verify_template(tpl, None, None);
+        if !report.valid {
+            let failed: Vec<String> = report
+                .checks
+                .iter()
+                .filter(|(_, ok, _)| !ok)
+                .map(|(n, _, d)| format!("{n}: {d}"))
+                .collect();
+            return Err(BoxletError::InvalidPolicy {
+                reason: format!(
+                    "{label} template failed verification: {}",
+                    failed.join("; ")
+                ),
+            });
+        }
+    }
+
+    let policy = match (delta.policy.clone(), base.policy.clone()) {
+        (Some(d), Some(b)) => Some(crate::policy::merge_policies(d, b)),
+        (Some(d), None) => Some(d),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    if let Some(p) = &policy {
+        p.validate()?;
+    }
+
+    let mut annotations = base.annotations.clone();
+    for (k, v) in &delta.annotations {
+        annotations.insert(k.clone(), v.clone());
+    }
+    let base_canonical = template_canonical_bytes(base)?;
+    annotations.insert(
+        "boxlet.base_template_sha256".to_string(),
+        sha256_hex(&base_canonical),
+    );
+
+    Ok(ExecutionTemplate {
+        schema: TEMPLATE_SCHEMA.to_string(),
+        name: delta.name.clone(),
+        created_at_unix_ms: unix_ms_now(),
+        bundle: delta.bundle.clone(),
+        policy,
+        annotations,
+        signature: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,6 +545,124 @@ mod tests {
         // A pinned foreign key_id is rejected.
         let report = verify_template(&tpl, Some(&tmp), Some("ed25519:deadbeef"));
         assert!(!report.valid);
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    fn policy_with_memory(mb: u64) -> ExecutionPolicy {
+        ExecutionPolicy {
+            memory_bytes: Some(mb * 1024 * 1024),
+            ..ExecutionPolicy::default()
+        }
+    }
+
+    #[test]
+    fn compose_merges_policy_and_annotations() -> std::result::Result<(), Box<dyn std::error::Error>>
+    {
+        let tmp = std::env::temp_dir().join(format!("boxlet-tplc-{}", unix_ms_now()));
+        let _ = fs::remove_dir_all(&tmp);
+        make_bundle(&tmp)?;
+
+        let mut base = pack_template(&tmp, "base-tpl", Some(policy_with_memory(256)))?;
+        base.annotations
+            .insert("team".to_string(), "platform".to_string());
+        base.annotations
+            .insert("env".to_string(), "prod".to_string());
+
+        let mut delta = pack_template(&tmp, "delta-tpl", Some(policy_with_memory(512)))?;
+        delta
+            .annotations
+            .insert("env".to_string(), "staging".to_string());
+
+        let composed = compose_templates(&base, &delta)?;
+        assert_eq!(composed.name, "delta-tpl");
+        assert!(composed.signature.is_none());
+        // Delta policy wins on memory; base fills nothing else here.
+        let p = composed.policy.as_ref().expect("policy present");
+        assert_eq!(p.memory_bytes, Some(512 * 1024 * 1024));
+        // Annotations merge, delta wins on conflict.
+        assert_eq!(
+            composed.annotations.get("team").map(String::as_str),
+            Some("platform")
+        );
+        assert_eq!(
+            composed.annotations.get("env").map(String::as_str),
+            Some("staging")
+        );
+        // Provenance records the base canonical digest.
+        let base_digest = sha256_hex(&template_canonical_bytes(&base)?);
+        assert_eq!(
+            composed.annotations.get("boxlet.base_template_sha256"),
+            Some(&base_digest)
+        );
+        // Composed artifact verifies (unsigned → valid).
+        assert!(verify_template(&composed, Some(&tmp), None).valid);
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn compose_delta_wins_only_set_fields() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("boxlet-tplc2-{}", unix_ms_now()));
+        let _ = fs::remove_dir_all(&tmp);
+        make_bundle(&tmp)?;
+
+        // Base sets memory + timeout; delta sets only cpus.
+        let base_policy = ExecutionPolicy {
+            memory_bytes: Some(128 * 1024 * 1024),
+            timeout: Some(std::time::Duration::from_secs(30)),
+            ..ExecutionPolicy::default()
+        };
+        let delta_policy = ExecutionPolicy {
+            cpus: Some(2.0),
+            ..ExecutionPolicy::default()
+        };
+        let base = pack_template(&tmp, "base", Some(base_policy))?;
+        let delta = pack_template(&tmp, "delta", Some(delta_policy))?;
+
+        let composed = compose_templates(&base, &delta)?;
+        let p = composed.policy.as_ref().expect("policy present");
+        assert_eq!(p.memory_bytes, Some(128 * 1024 * 1024)); // inherited
+        assert_eq!(p.timeout, Some(std::time::Duration::from_secs(30))); // inherited
+        assert_eq!(p.cpus, Some(2.0)); // delta
+
+        // Delta with NO policy inherits the base policy wholesale.
+        let delta_nopolicy = pack_template(&tmp, "delta-np", None)?;
+        let composed2 = compose_templates(&base, &delta_nopolicy)?;
+        assert_eq!(
+            composed2.policy.as_ref().and_then(|p| p.memory_bytes),
+            Some(128 * 1024 * 1024)
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn compose_rejects_invalid_signed_input() -> std::result::Result<(), Box<dyn std::error::Error>>
+    {
+        let tmp = std::env::temp_dir().join(format!("boxlet-tplc3-{}", unix_ms_now()));
+        let _ = fs::remove_dir_all(&tmp);
+        make_bundle(&tmp)?;
+
+        let key_dir = tmp.join("keys");
+        fs::create_dir_all(&key_dir)?;
+        let mut rng = getrandom::rand_core::UnwrapErr(getrandom::SysRng);
+        let signing = ed25519_dalek::SigningKey::generate(&mut rng);
+        let verifying = signing.verifying_key();
+        fs::write(key_dir.join("signing.key"), signing.to_bytes())?;
+        fs::write(key_dir.join("signing.pub"), hex_lower(verifying.as_bytes()))?;
+        let key = crate::receipt::load_key_from(&key_dir)?.expect("key must load");
+
+        let base = pack_template(&tmp, "base", None)?;
+        let mut delta = pack_template(&tmp, "delta", None)?;
+        sign_template(&mut delta, &key)?;
+        // Tamper after signing → signature invalid → compose must refuse.
+        delta.name = "forged".to_string();
+
+        assert!(compose_templates(&base, &delta).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
         Ok(())

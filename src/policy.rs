@@ -1124,6 +1124,33 @@ pub struct ResolvedRunSpec {
     pub egress: Option<EgressPolicy>,
 }
 
+/// Merges two [`ExecutionPolicy`] values field-wise: every `Some` field in
+/// `primary` wins; `None` fields fall back to `fallback`. Used for layered
+/// policy resolution — CLI-over-template (`run --template`) and template
+/// composition base+delta (ADR-020).
+pub fn merge_policies(primary: ExecutionPolicy, fallback: ExecutionPolicy) -> ExecutionPolicy {
+    ExecutionPolicy {
+        memory_bytes: primary.memory_bytes.or(fallback.memory_bytes),
+        cpus: primary.cpus.or(fallback.cpus),
+        pids_limit: primary.pids_limit.or(fallback.pids_limit),
+        io_max: primary.io_max.or(fallback.io_max),
+        network: primary.network.or(fallback.network),
+        no_new_privs: primary.no_new_privs.or(fallback.no_new_privs),
+        capabilities: primary.capabilities.or(fallback.capabilities),
+        seccomp: primary.seccomp.or(fallback.seccomp),
+        timeout: primary.timeout.or(fallback.timeout),
+        max_output_bytes: primary.max_output_bytes.or(fallback.max_output_bytes),
+        max_concurrency: primary.max_concurrency.or(fallback.max_concurrency),
+        nofile_limit: primary.nofile_limit.or(fallback.nofile_limit),
+        bind_mounts: primary.bind_mounts.or(fallback.bind_mounts),
+        tmpfs_mounts: primary.tmpfs_mounts.or(fallback.tmpfs_mounts),
+        args_override: primary.args_override.or(fallback.args_override),
+        env_overrides: primary.env_overrides.or(fallback.env_overrides),
+        cwd_override: primary.cwd_override.or(fallback.cwd_override),
+        egress: primary.egress.or(fallback.egress),
+    }
+}
+
 /// Merges an OCI `Spec` with an [`ExecutionPolicy`] using Boxlet V1 precedence rules:
 ///
 /// 1. Explicit fields in `policy` always override `config.json`.

@@ -16,7 +16,7 @@ use boxlet::engine::BranchSpec;
 use boxlet::error::{BoxletError, Result};
 use boxlet::oci::state::DEFAULT_STATE_ROOT;
 #[cfg(target_os = "linux")]
-use boxlet::policy::{ExecutionPolicy, IoMaxRule, NetworkMode};
+use boxlet::policy::{merge_policies, ExecutionPolicy, IoMaxRule, NetworkMode};
 use boxlet::snapshot::{gc_snapshots, GcOptions, TreeManifest, WorkspaceSnapshot};
 use boxlet::{run_doctor, BundleBuilder, DoctorStatus, JsonlAuditLogger};
 
@@ -461,6 +461,23 @@ enum Commands {
         /// Emit the `TemplateVerifyReport` as JSON to stdout.
         #[arg(long)]
         json: bool,
+    },
+    /// Compose a delta template over a base template (ADR-020 base+delta).
+    ///
+    /// The delta supplies name/bundle binding; unset policy fields inherit
+    /// from the base field-wise. Both inputs are signature-verified first —
+    /// a tampered signed input aborts composition. The output is unsigned;
+    /// run `boxlet template-sign` to attest it.
+    TemplateCompose {
+        /// Base template JSON (provides policy/annotation defaults).
+        #[arg(long)]
+        base: PathBuf,
+        /// Delta template JSON (wins on name, bundle binding, set policy fields).
+        #[arg(long)]
+        delta: PathBuf,
+        /// Output path for the composed (unsigned) template.
+        #[arg(short = 'o', long)]
+        out: PathBuf,
     },
     /// Scaffold a minimal OCI bundle directory (`config.json` + `rootfs` hierarchy).
     InitBundle {
@@ -1039,6 +1056,20 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             } else {
                 ExitCode::FAILURE
             })
+        }
+        Commands::TemplateCompose { base, delta, out } => {
+            let base_tpl = boxlet::read_template(&base)?;
+            let delta_tpl = boxlet::read_template(&delta)?;
+            let composed = boxlet::compose_templates(&base_tpl, &delta_tpl)?;
+            boxlet::write_template(&out, &composed)?;
+            println!(
+                "composed template '{}' (base='{}' delta='{}') -> {}",
+                composed.name,
+                base_tpl.name,
+                delta_tpl.name,
+                out.display()
+            );
+            Ok(ExitCode::SUCCESS)
         }
         #[cfg(feature = "pull")]
         Commands::Pull {
@@ -1820,7 +1851,8 @@ fn dispatch_platform(
         | Commands::InternalProxy { .. }
         | Commands::TemplatePack { .. }
         | Commands::TemplateSign { .. }
-        | Commands::TemplateVerify { .. } => Ok(ExitCode::SUCCESS),
+        | Commands::TemplateVerify { .. }
+        | Commands::TemplateCompose { .. } => Ok(ExitCode::SUCCESS),
     }
 }
 
@@ -1910,26 +1942,7 @@ fn build_execution_policy(
 /// field on `cli` wins; `None` fields inherit from the template (ADR-020).
 #[cfg(target_os = "linux")]
 fn merge_template_policy(cli: ExecutionPolicy, template: ExecutionPolicy) -> ExecutionPolicy {
-    ExecutionPolicy {
-        memory_bytes: cli.memory_bytes.or(template.memory_bytes),
-        cpus: cli.cpus.or(template.cpus),
-        pids_limit: cli.pids_limit.or(template.pids_limit),
-        io_max: cli.io_max.or(template.io_max),
-        network: cli.network.or(template.network),
-        no_new_privs: cli.no_new_privs.or(template.no_new_privs),
-        capabilities: cli.capabilities.or(template.capabilities),
-        seccomp: cli.seccomp.or(template.seccomp),
-        timeout: cli.timeout.or(template.timeout),
-        max_output_bytes: cli.max_output_bytes.or(template.max_output_bytes),
-        max_concurrency: cli.max_concurrency.or(template.max_concurrency),
-        nofile_limit: cli.nofile_limit.or(template.nofile_limit),
-        bind_mounts: cli.bind_mounts.or(template.bind_mounts),
-        tmpfs_mounts: cli.tmpfs_mounts.or(template.tmpfs_mounts),
-        args_override: cli.args_override.or(template.args_override),
-        env_overrides: cli.env_overrides.or(template.env_overrides),
-        cwd_override: cli.cwd_override.or(template.cwd_override),
-        egress: cli.egress.or(template.egress),
-    }
+    merge_policies(cli, template)
 }
 
 /// Builds the `EgressPolicy` for `--network mediated` runs (ADR-018).

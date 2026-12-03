@@ -57,5 +57,11 @@ valid artifacts, just unverified — matching OCI's unsigned-manifest model).
   verification aborts the run (`policy_invalid`). The template's embedded
   policy is the base and explicit CLI flags override it field-wise;
   unsigned templates run with a stderr warning (OCI unsigned-manifest
-  model). Remaining follow-ons: template registry index, template
-  composition (base + delta).
+  model). `boxlet template-compose --base <b> --delta <d> -o <out>`
+  (implemented) layers a delta template over a base: the delta supplies
+  name/bundle binding, `policy` merges field-wise via `merge_policies`
+  (delta wins per-field, base fills unset), annotations merge (delta
+  wins), and the output records `boxlet.base_template_sha256` provenance.
+  Both inputs are signature-verified before composing — a tampered signed
+  input aborts — and the composed artifact is unsigned pending
+  `template-sign`. Remaining follow-on: template registry index.
