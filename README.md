@@ -634,6 +634,29 @@ For the full trust-boundary diagram, threat matrix, and residual risk analysis, 
 | **Milestone 18 (V9)** | Baseline OCI seccomp profile export (`boxlet seccomp-export [--out <PATH>]`, `build_default_seccomp_profile`) and custom seccomp profile loading & enforcement (`--seccomp-profile <PATH>`, `ExecutionPolicy::seccomp_profile_path`, `load_seccomp_profile`) ([ADR-012](docs/adr/012-bind-mounts-and-seccomp-profile-management.md)) | **Shipped** |
 | **Milestone 19 (V10)** | Ephemeral size-bounded `tmpfs` scratch mounts (`--tmpfs <DST>[:size=<BYTES>,mode=<OCTAL>,noexec\|exec]`, `TmpfsMountSpec`, `ExecutionPolicy::tmpfs_mounts`) with `MS_NOSUID \| MS_NODEV \| MS_NOEXEC` default hardening inside read-only rootfs sandboxes ([ADR-013](docs/adr/013-ephemeral-tmpfs-mounts-and-process-overrides.md)) | **Shipped** |
 | **Milestone 20 (V10)** | Per-run process overrides (`--cmd <SHELL_CMD>`, `-e` / `--env <KEY=VALUE>`, `--cwd <DIR>`, `ExecutionPolicy::args_override`, `env_overrides`, `cwd_override`) for reusable immutable base bundles ([ADR-013](docs/adr/013-ephemeral-tmpfs-mounts-and-process-overrides.md)) | **Shipped** |
+| **V11-M1** | Real VMM execution path and guest-agent contract (`boxlet __guest-agent`, vsock guest protocol, Firecracker/libkrun specs) ([ADR-014](docs/adr/014-real-vmm-execution-and-guest-agent-contract.md)) | **Shipped** (KVM validation pending) |
+| **V11-M2** | Serve transport, durable run registry, and control API (`boxlet serve`, UDS HTTP/1.1 + `--stdio` JSON-RPC, `run.submit`/`run.get`/`run.cancel`) ([ADR-015](docs/adr/015-serve-transport-run-registry-and-control-api.md)) | **Shipped** |
+| **V11-M3** | OCI digest scheme SHA-256 for content-addressed artifacts and registry pull/push (`boxlet pull`, `image pack` digests) ([ADR-016](docs/adr/016-oci-digest-scheme-sha256.md)) | **Shipped** |
+| **V11-M4** | Execution receipts, ed25519 attestation, and audit chain v2 (`boxlet attest keygen/sign/verify`, `verify --json`, `cost`) ([ADR-017](docs/adr/017-execution-receipts-attestation-and-audit-chain-v2.md)) | **Shipped** |
+| **V11-M5** | Mediated networking — per-sandbox netns, egress proxy, credential injection, UDP/DNS, serve ingress (`--network mediated`, `--allow-domain`, `--allow-endpoint`, `--egress-policy`) ([ADR-018](docs/adr/018-mediated-networking-egress-proxy-and-ingress.md)) | **Shipped** (privileged path; M2c VM tap + rootless pending KVM) |
+| **V11-M6** | Isolation probe suite and reproducibility checks (`boxlet security`, `IsolationReport`, snapshot recovery probes) ([ADR-019](docs/adr/019-isolation-probe-suite-and-reproducibility.md)) | **Shipped** |
+| **V11-M7** | Signed execution templates (`boxlet template-pack/-sign/-verify/-compose/-index`, `run --template` verify-then-run) ([ADR-020](docs/adr/020-signed-execution-templates.md)) | **Shipped** |
+| **V11-M8** | Client SDKs — Python (`boxlet-client`, UDS HTTP + stdio JSON-RPC + verify helpers) and TypeScript (`@boxlet/client`) ([ADR-021](docs/adr/021-client-sdks-and-integration-surface.md)) | **Shipped** |
+
+### v11 Platform Command Surface
+
+| Command | Purpose |
+| :--- | :--- |
+| `boxlet serve [--socket PATH] [--stdio]` | Durable run registry + control API (UDS HTTP/1.1 or stdio JSON-RPC) |
+| `boxlet run --network mediated --allow-domain … --allow-endpoint …` | Mediated egress: no default route, tproxy classification, credential broker, audited denials |
+| `boxlet security [--json]` | 7-probe isolation battery + reproducibility + snapshot-recovery checks |
+| `boxlet attest keygen\|sign\|verify` / `boxlet verify` | ed25519 receipts, audit-chain verification, `--json` reports |
+| `boxlet template-pack/-sign/-verify/-compose/-index` | Signed execution template lifecycle + base/delta composition + registry index |
+| `boxlet run --template <file>` | Verify-then-run: signature + live bundle binding before exec |
+| `boxlet snapshot-gc --dir <snapshots>` | TTL/max-count/max-bytes eviction with `--keep` pins and `--dry-run` |
+| `boxlet cost` | Metered resource-usage report from receipts |
+
+Client SDKs (`sdks/python`, `sdks/typescript`) expose the same surface programmatically: `BoxletClient`/`StdioClient` for run submission and `verifyTemplate`/`verifyReceipt`/`composeTemplates`/`buildTemplateIndex` helpers.
 
 ---
 

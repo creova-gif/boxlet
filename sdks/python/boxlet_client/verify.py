@@ -1,8 +1,9 @@
-"""Verify helpers wrapping `boxlet template verify` / `boxlet verify` (ADR-020/021).
+"""Template/receipt helpers wrapping boxlet CLI subcommands (ADR-020/021).
 
-These shell out to the boxlet binary so signature verification always uses
-the canonical implementation — no ported crypto in the SDK. The binary is
-resolved from `BOXLET_BIN` or PATH.
+These shell out to the boxlet binary so signature verification, template
+composition, and indexing always use the canonical implementation — no
+ported crypto or manifest logic in the SDK. The binary is resolved from
+`BOXLET_BIN` or PATH.
 """
 
 from __future__ import annotations
@@ -63,6 +64,44 @@ def verify_template(
     if key_fingerprint is not None:
         argv += ["--key-fingerprint", key_fingerprint]
     return _run_json(argv)
+
+
+def compose_templates(base: str, delta: str, out: str) -> str:
+    """Run `boxlet template-compose --base <base> --delta <delta> -o <out>`.
+
+    Layers the delta template over the base (ADR-020 base+delta) and returns
+    the output path. Both inputs are signature-verified by the CLI before
+    composing; the output is unsigned pending `template-sign`.
+    """
+    argv = [
+        _boxlet_bin(),
+        "template-compose",
+        "--base",
+        base,
+        "--delta",
+        delta,
+        "-o",
+        out,
+    ]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise BoxletError("transport_error", f"boxlet template-compose failed: {e}") from e
+    if proc.returncode != 0:
+        raise BoxletError(
+            "execution_failed",
+            f"boxlet template-compose exited {proc.returncode}: {proc.stderr.strip() or proc.stdout.strip()}",
+        )
+    return out
+
+
+def build_template_index(directory: str) -> dict[str, Any]:
+    """Run `boxlet template-index <dir> --json`.
+
+    Returns the `boxlet-template-index/v1` manifest: per-file sha256,
+    parse/verify status, `key_id`, and failed check names.
+    """
+    return _run_json([_boxlet_bin(), "template-index", directory, "--json"])
 
 
 def verify_receipt(

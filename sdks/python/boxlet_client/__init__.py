@@ -12,7 +12,12 @@ from .client import (
     default_socket_path,
 )
 from .stdio import StdioClient
-from .verify import verify_receipt, verify_template
+from .verify import (
+    build_template_index,
+    compose_templates,
+    verify_receipt,
+    verify_template,
+)
 
 __all__ = [
     "ApiError",
@@ -21,6 +26,8 @@ __all__ = [
     "RunRecord",
     "RunStatus",
     "StdioClient",
+    "build_template_index",
+    "compose_templates",
     "default_socket_path",
     "verify_receipt",
     "verify_template",

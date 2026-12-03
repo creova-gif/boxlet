@@ -21,6 +21,29 @@ if (argv[0] === 'template-verify') {
     valid: false,
     checks: [{ name: 'signature', ok: false, detail: 'bad sig' }],
   };
+} else if (argv[0] === 'template-compose') {
+  process.stdout.write("composed template 'delta' -> composed.json\n");
+  process.exit(0);
+} else if (argv[0] === 'template-index') {
+  process.stdout.write(
+    JSON.stringify({
+      schema: 'boxlet-template-index/v1',
+      generated_at_unix_ms: 0,
+      dir: argv[1] ?? 'registry',
+      templates: [
+        {
+          name: 'stub',
+          file: 'a.json',
+          sha256: '00',
+          parsed: true,
+          valid: true,
+          key_id: null,
+          failed_checks: [],
+        },
+      ],
+    }) + '\n',
+  );
+  process.exit(0);
 } else {
   process.stderr.write(`stub: unexpected argv ${JSON.stringify(argv)}\n`);
   process.exit(2);

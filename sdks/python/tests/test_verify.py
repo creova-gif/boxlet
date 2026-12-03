@@ -4,7 +4,13 @@ import json
 import os
 import unittest
 
-from boxlet_client import BoxletError, verify_receipt, verify_template
+from boxlet_client import (
+    BoxletError,
+    build_template_index,
+    compose_templates,
+    verify_receipt,
+    verify_template,
+)
 
 STUB = os.path.join(os.path.dirname(__file__), "stub_boxlet.py")
 
@@ -69,6 +75,41 @@ class TestVerifyHelpers(unittest.TestCase):
         os.environ["BOXLET_BIN"] = "/nonexistent/boxlet"
         with self.assertRaises(BoxletError):
             verify_template("tpl.json")
+
+    def test_compose_templates_args(self):
+        out = compose_templates("base.json", "delta.json", "composed.json")
+        self.assertEqual(out, "composed.json")
+        inv = self._invocations()[0]
+        self.assertEqual(
+            inv,
+            [
+                "template-compose",
+                "--base", "base.json",
+                "--delta", "delta.json",
+                "-o", "composed.json",
+            ],
+        )
+
+    def test_build_template_index_args_and_report(self):
+        index = build_template_index("registry")
+        self.assertEqual(index["schema"], "boxlet-template-index/v1")
+        self.assertEqual(index["templates"][0]["file"], "a.json")
+        inv = self._invocations()[0]
+        self.assertEqual(inv, ["template-index", "registry", "--json"])
+
+    def test_compose_nonzero_exit_raises(self):
+        # Point BOXLET_BIN at a stub that fails compose.
+        wrapper = os.path.join(os.path.dirname(__file__), ".stub_fail.sh")
+        with open(wrapper, "w") as f:
+            f.write('#!/bin/sh\necho "compose boom" >&2\nexit 3\n')
+        os.chmod(wrapper, 0o755)
+        os.environ["BOXLET_BIN"] = wrapper
+        try:
+            with self.assertRaises(BoxletError) as ctx:
+                compose_templates("b.json", "d.json", "o.json")
+            self.assertEqual(ctx.exception.code, "execution_failed")
+        finally:
+            os.unlink(wrapper)
 
 
 if __name__ == "__main__":

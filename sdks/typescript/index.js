@@ -559,3 +559,67 @@ export function verifyReceipt(receipt, opts = {}) {
   return boxletJson(argv);
 }
 
+/**
+ * Run a boxlet subcommand that emits no JSON; resolves on exit 0.
+ * @param {string[]} argv
+ * @returns {Promise<void>}
+ * @private
+ */
+async function boxletOk(argv) {
+  const bin = process.env.BOXLET_BIN;
+  const cmd = bin ?? 'boxlet';
+  try {
+    await execFileAsync(cmd, argv, {
+      timeout: 120_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch (e) {
+    const err = /** @type {any} */ (e);
+    if (err && err.code === 'ENOENT') {
+      throw new BoxletError(
+        'transport_error',
+        'boxlet binary not found on PATH (set BOXLET_BIN)',
+        false,
+      );
+    }
+    const detail =
+      typeof err?.stderr === 'string' && err.stderr.trim()
+        ? err.stderr.trim()
+        : err instanceof Error
+          ? err.message
+          : String(e);
+    throw new BoxletError('execution_failed', `boxlet ${argv[0]} failed: ${detail}`);
+  }
+}
+
+/**
+ * Run `boxlet template-compose --base <base> --delta <delta> -o <out>`.
+ * Layers the delta template over the base (ADR-020 base+delta); the CLI
+ * signature-verifies both inputs first. Output is unsigned pending
+ * `template-sign`.
+ * @param {string} base path to base boxlet-template/v1 JSON
+ * @param {string} delta path to delta boxlet-template/v1 JSON
+ * @param {string} out output path for the composed template
+ * @returns {Promise<string>} the output path
+ */
+export function composeTemplates(base, delta, out) {
+  return boxletOk([
+    'template-compose',
+    '--base',
+    base,
+    '--delta',
+    delta,
+    '-o',
+    out,
+  ]).then(() => out);
+}
+
+/**
+ * Run `boxlet template-index <dir> --json`.
+ * @param {string} directory directory containing *.json template files
+ * @returns {Promise<{schema: string, generated_at_unix_ms: number, dir: string, templates: Array<{name: string, file: string, sha256: string, parsed: boolean, valid: boolean, key_id: string | null, failed_checks: string[]}>}>}
+ */
+export function buildTemplateIndex(directory) {
+  return boxletJson(['template-index', directory, '--json']);
+}
+

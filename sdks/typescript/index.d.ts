@@ -104,3 +104,30 @@ export declare function verifyReceipt(
   receipt: string,
   opts?: { ledger?: string; checkpoint?: string; keyFingerprint?: string },
 ): Promise<ReceiptVerifyReport>;
+
+export interface TemplateIndexEntry {
+  name: string;
+  file: string;
+  sha256: string;
+  parsed: boolean;
+  valid: boolean;
+  key_id: string | null;
+  failed_checks: string[];
+}
+
+export interface TemplateIndex {
+  schema: string;
+  generated_at_unix_ms: number;
+  dir: string;
+  templates: TemplateIndexEntry[];
+}
+
+export declare function composeTemplates(
+  base: string,
+  delta: string,
+  out: string,
+): Promise<string>;
+
+export declare function buildTemplateIndex(
+  directory: string,
+): Promise<TemplateIndex>;

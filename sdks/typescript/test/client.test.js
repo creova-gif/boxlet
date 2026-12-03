@@ -11,6 +11,8 @@ import {
   BoxletClient,
   BoxletError,
   StdioClient,
+  buildTemplateIndex,
+  composeTemplates,
   defaultSocketPath,
   verifyReceipt,
   verifyTemplate,
@@ -241,5 +243,67 @@ test('verify helpers missing binary raises BoxletError', async () => {
     );
   } finally {
     delete process.env.BOXLET_BIN;
+  }
+});
+
+test('composeTemplates runs template-compose and returns out path', async () => {
+  const { chmodSync, writeFileSync, readFileSync, rmSync } = await import('node:fs');
+  const logFile = path.join(
+    path.dirname(new URL(import.meta.url).pathname),
+    '.stub_argv.jsonl',
+  );
+  chmodSync(STUB_BOXLET, 0o755);
+  writeFileSync(logFile, '');
+  process.env.BOXLET_BIN = STUB_BOXLET;
+  process.env.BOXLET_STUB_LOG = logFile;
+  try {
+    const out = await composeTemplates('base.json', 'delta.json', 'composed.json');
+    assert.equal(out, 'composed.json');
+    const inv = JSON.parse(readFileSync(logFile, 'utf8').trim().split('\n')[0]);
+    assert.deepEqual(inv, [
+      'template-compose',
+      '--base', 'base.json',
+      '--delta', 'delta.json',
+      '-o', 'composed.json',
+    ]);
+  } finally {
+    delete process.env.BOXLET_BIN;
+    delete process.env.BOXLET_STUB_LOG;
+    rmSync(logFile, { force: true });
+  }
+});
+
+test('buildTemplateIndex returns index manifest', async () => {
+  const { chmodSync } = await import('node:fs');
+  chmodSync(STUB_BOXLET, 0o755);
+  process.env.BOXLET_BIN = STUB_BOXLET;
+  try {
+    const index = await buildTemplateIndex('registry');
+    assert.equal(index.schema, 'boxlet-template-index/v1');
+    assert.equal(index.templates[0].file, 'a.json');
+    assert.equal(index.templates[0].valid, true);
+  } finally {
+    delete process.env.BOXLET_BIN;
+  }
+});
+
+test('composeTemplates nonzero exit raises BoxletError', async () => {
+  const { writeFileSync, chmodSync, rmSync } = await import('node:fs');
+  const failStub = path.join(
+    path.dirname(new URL(import.meta.url).pathname),
+    '..',
+    '.stub_fail.sh',
+  );
+  writeFileSync(failStub, '#!/bin/sh\necho "compose boom" >&2\nexit 3\n');
+  chmodSync(failStub, 0o755);
+  process.env.BOXLET_BIN = failStub;
+  try {
+    await assert.rejects(
+      () => composeTemplates('b.json', 'd.json', 'o.json'),
+      (e) => e instanceof BoxletError && e.code === 'execution_failed',
+    );
+  } finally {
+    delete process.env.BOXLET_BIN;
+    rmSync(failStub, { force: true });
   }
 });

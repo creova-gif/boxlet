@@ -24,6 +24,19 @@ elif argv and argv[0] == "verify":
         "valid": False,
         "checks": [{"name": "signature", "ok": False, "detail": "bad sig"}],
     }))
+elif argv and argv[0] == "template-compose":
+    print("composed template 'delta' -> composed.json")
+elif argv and argv[0] == "template-index":
+    print(json.dumps({
+        "schema": "boxlet-template-index/v1",
+        "generated_at_unix_ms": 0,
+        "dir": argv[1] if len(argv) > 1 else "registry",
+        "templates": [{
+            "name": "stub", "file": "a.json", "sha256": "00",
+            "parsed": True, "valid": True, "key_id": None,
+            "failed_checks": [],
+        }],
+    }))
 else:
     sys.stderr.write("stub: unexpected argv " + repr(argv) + "\n")
     sys.exit(2)

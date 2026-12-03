@@ -77,5 +77,10 @@ surface, no RPC framework, no generated stubs in v1.
   crypto. `boxlet verify` gained a `--json` report mode to support this.
   Verified end-to-end: signed template verifies, tampered template
   fails `signature.sig`.
+- Template lifecycle helpers in both SDKs (implemented):
+  `compose_templates`/`build_template_index` (Python) and
+  `composeTemplates`/`buildTemplateIndex` (TS) wrap
+  `boxlet template-compose` / `boxlet template-index --json`, completing
+  SDK parity with the full ADR-020 template lifecycle.
 - Remaining follow-ons: none planned for v1; SDK surface tracks the
   serve/template/receipt contracts as they evolve.
