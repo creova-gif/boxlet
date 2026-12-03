@@ -854,6 +854,192 @@ fn hash_file_fnv1a64(path: &Path) -> Result<u64> {
     Ok(hash)
 }
 
+/// Retention knobs for [`gc_snapshots`]. All limits are optional; a snapshot
+/// is removed when it violates `older_than_secs` (age since the snapshot
+/// directory's mtime) or when it is among the oldest entries needed to bring
+/// the store back under `max_count`/`max_bytes`. `keep` pins snapshot ids.
+#[derive(Debug, Clone, Default)]
+pub struct GcOptions {
+    /// Remove snapshots whose directory mtime is older than this many seconds.
+    pub older_than_secs: Option<u64>,
+    /// Maximum number of snapshot directories to retain.
+    pub max_count: Option<usize>,
+    /// Maximum total bytes across retained snapshot directories.
+    pub max_bytes: Option<u64>,
+    /// Snapshot ids that are never collected.
+    pub keep: Vec<String>,
+    /// Report what would be removed without deleting anything.
+    pub dry_run: bool,
+}
+
+/// Outcome of a [`gc_snapshots`] pass.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct GcReport {
+    /// Snapshot directories considered (excluding `keep` pins and non-dirs).
+    pub scanned: usize,
+    /// Snapshot ids selected for removal, oldest first.
+    pub removed: Vec<String>,
+    /// Bytes freed (or that would be freed under `dry_run`).
+    pub freed_bytes: u64,
+    /// Per-directory errors encountered while sizing; collection continued.
+    pub errors: Vec<String>,
+    /// True when `dry_run` was set — nothing was deleted.
+    pub dry_run: bool,
+}
+
+struct GcCandidate {
+    id: String,
+    size_bytes: u64,
+    modified_ms: u64,
+}
+
+fn dir_size_bytes(root: &Path) -> std::io::Result<u64> {
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file() {
+                total = total.saturating_add(entry.metadata()?.len());
+            }
+        }
+    }
+    Ok(total)
+}
+
+fn modified_ms(metadata: &fs::Metadata) -> u64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Collects old/oversized snapshot directories under `base` per [`GcOptions`].
+///
+/// Deterministic: candidates are ordered by `(mtime, id)` ascending and
+/// removed oldest-first until every configured limit is satisfied. Pinning
+/// via `keep` exempts a snapshot from all rules. Per-directory stat failures
+/// are reported in `errors` and skipped rather than aborting the pass.
+pub fn gc_snapshots(base: &Path, opts: &GcOptions) -> Result<GcReport> {
+    if !base.is_dir() {
+        return Err(BoxletError::StateStore {
+            path: base.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "snapshot base directory does not exist",
+            ),
+        });
+    }
+
+    let keep: std::collections::BTreeSet<&str> =
+        opts.keep.iter().map(String::as_str).collect();
+    let mut candidates: Vec<GcCandidate> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+
+    for entry in fs::read_dir(base).map_err(|source| BoxletError::StateStore {
+        path: base.to_path_buf(),
+        source,
+    })? {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                errors.push(format!("read_dir entry: {e}"));
+                continue;
+            }
+        };
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            errors.push(format!("file_type {}: failed", path.display()));
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if keep.contains(id.as_str()) {
+            continue;
+        }
+        let size_bytes = match dir_size_bytes(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                errors.push(format!("size {}: {e}", path.display()));
+                continue;
+            }
+        };
+        let modified_ms = entry.metadata().map(|m| modified_ms(&m)).unwrap_or(0);
+        candidates.push(GcCandidate {
+            id,
+            size_bytes,
+            modified_ms,
+        });
+    }
+
+    candidates.sort_by(|a, b| {
+        a.modified_ms
+            .cmp(&b.modified_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let ttl_ms = opts.older_than_secs.map(|s| s.saturating_mul(1000));
+
+    let mut report = GcReport {
+        scanned: candidates.len(),
+        dry_run: opts.dry_run,
+        errors,
+        ..GcReport::default()
+    };
+
+    // Pass 1: TTL eviction.
+    let mut retained: Vec<GcCandidate> = Vec::with_capacity(candidates.len());
+    for cand in candidates {
+        let expired = ttl_ms.is_some_and(|ttl| {
+            cand.modified_ms.saturating_add(ttl) < now_ms
+        });
+        if expired {
+            report.removed.push(cand.id);
+            report.freed_bytes = report.freed_bytes.saturating_add(cand.size_bytes);
+        } else {
+            retained.push(cand);
+        }
+    }
+
+    // Pass 2: count cap — drop oldest until under the limit.
+    if let Some(max_count) = opts.max_count {
+        while retained.len() > max_count {
+            let cand = retained.remove(0);
+            report.removed.push(cand.id);
+            report.freed_bytes = report.freed_bytes.saturating_add(cand.size_bytes);
+        }
+    }
+
+    // Pass 3: byte cap — drop oldest until total size is under the limit.
+    if let Some(max_bytes) = opts.max_bytes {
+        let mut total: u64 = retained.iter().map(|c| c.size_bytes).sum();
+        while total > max_bytes && !retained.is_empty() {
+            let cand = retained.remove(0);
+            total = total.saturating_sub(cand.size_bytes);
+            report.removed.push(cand.id);
+            report.freed_bytes = report.freed_bytes.saturating_add(cand.size_bytes);
+        }
+    }
+
+    if !opts.dry_run {
+        for id in &report.removed {
+            let _ = fs::remove_dir_all(base.join(id));
+        }
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1183,6 +1369,112 @@ mod tests {
         );
         assert_eq!(TreeManifest::capture(&source_rootfs)?, snapshot.manifest);
 
+        Ok(())
+    }
+
+    fn make_snapshot_dir(base: &Path, id: &str, payload: &[u8]) -> Result<()> {
+        let dir = base.join(id);
+        fs::create_dir_all(&dir).map_err(|source| BoxletError::StateStore {
+            path: dir.clone(),
+            source,
+        })?;
+        write_file(&dir.join("payload.bin"), payload)?;
+        Ok(())
+    }
+
+    #[test]
+    fn gc_max_count_removes_oldest_first() -> Result<()> {
+        let tmp = make_tempdir()?;
+        let base = tmp.path().join("snapshots");
+        fs::create_dir_all(&base).map_err(|source| BoxletError::StateStore {
+            path: base.clone(),
+            source,
+        })?;
+        make_snapshot_dir(&base, "snap-a", b"aaa")?;
+        make_snapshot_dir(&base, "snap-b", b"bbb")?;
+        make_snapshot_dir(&base, "snap-c", b"ccc")?;
+        // Creation order gives ascending mtimes: a oldest, c newest.
+
+        let report = gc_snapshots(
+            &base,
+            &GcOptions {
+                max_count: Some(1),
+                ..GcOptions::default()
+            },
+        )?;
+        assert_eq!(report.scanned, 3);
+        assert_eq!(report.removed, vec!["snap-a".to_string(), "snap-b".to_string()]);
+        assert!(!base.join("snap-a").exists());
+        assert!(!base.join("snap-b").exists());
+        assert!(base.join("snap-c").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn gc_keep_and_dry_run() -> Result<()> {
+        let tmp = make_tempdir()?;
+        let base = tmp.path().join("snapshots");
+        fs::create_dir_all(&base).map_err(|source| BoxletError::StateStore {
+            path: base.clone(),
+            source,
+        })?;
+        make_snapshot_dir(&base, "snap-a", b"aaa")?;
+        make_snapshot_dir(&base, "snap-b", b"bbb")?;
+
+        let report = gc_snapshots(
+            &base,
+            &GcOptions {
+                max_count: Some(0),
+                keep: vec!["snap-a".to_string()],
+                dry_run: true,
+                ..GcOptions::default()
+            },
+        )?;
+        assert!(report.dry_run);
+        assert_eq!(report.removed, vec!["snap-b".to_string()]);
+        // dry_run: nothing deleted
+        assert!(base.join("snap-b").exists());
+
+        let report = gc_snapshots(
+            &base,
+            &GcOptions {
+                max_count: Some(0),
+                keep: vec!["snap-a".to_string()],
+                ..GcOptions::default()
+            },
+        )?;
+        assert!(!report.dry_run);
+        assert!(!base.join("snap-b").exists());
+        assert!(base.join("snap-a").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn gc_max_bytes_and_missing_dir() -> Result<()> {
+        let tmp = make_tempdir()?;
+        let base = tmp.path().join("snapshots");
+        fs::create_dir_all(&base).map_err(|source| BoxletError::StateStore {
+            path: base.clone(),
+            source,
+        })?;
+        make_snapshot_dir(&base, "big", &[0u8; 4096])?;
+        make_snapshot_dir(&base, "small", b"x")?;
+        // big was created first → oldest → collected before small.
+
+        let report = gc_snapshots(
+            &base,
+            &GcOptions {
+                max_bytes: Some(100),
+                ..GcOptions::default()
+            },
+        )?;
+        // big (4096B) removed first; small still exceeds? small=1B < 100, so only big removed.
+        assert_eq!(report.removed, vec!["big".to_string()]);
+        assert!(report.freed_bytes >= 4096);
+        assert!(!base.join("big").exists());
+        assert!(base.join("small").exists());
+
+        assert!(gc_snapshots(&tmp.path().join("nonexistent"), &GcOptions::default()).is_err());
         Ok(())
     }
 }

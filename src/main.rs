@@ -17,7 +17,7 @@ use boxlet::error::{BoxletError, Result};
 use boxlet::oci::state::DEFAULT_STATE_ROOT;
 #[cfg(target_os = "linux")]
 use boxlet::policy::{ExecutionPolicy, IoMaxRule, NetworkMode};
-use boxlet::snapshot::{TreeManifest, WorkspaceSnapshot};
+use boxlet::snapshot::{gc_snapshots, GcOptions, TreeManifest, WorkspaceSnapshot};
 use boxlet::{run_doctor, BundleBuilder, DoctorStatus, JsonlAuditLogger};
 
 const DEFAULT_CGROUP_PARENT: &str = "/sys/fs/cgroup/boxlet.slice";
@@ -307,6 +307,35 @@ enum Commands {
         #[arg(long)]
         target: PathBuf,
         /// Emit the applied `FsDiff` as JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Garbage-collect snapshot directories under a base directory.
+    ///
+    /// Removes snapshots older than `--older-than` seconds, and evicts the
+    /// oldest snapshots until `--max-count`/`--max-bytes` limits hold.
+    /// `--keep <ID>` pins snapshots from collection. `--dry-run` reports
+    /// without deleting.
+    SnapshotGc {
+        /// Base directory containing `<id>` snapshot directories.
+        #[arg(long)]
+        dir: PathBuf,
+        /// Remove snapshots whose directory mtime is older than this many seconds.
+        #[arg(long)]
+        older_than: Option<u64>,
+        /// Maximum number of snapshot directories to retain.
+        #[arg(long)]
+        max_count: Option<usize>,
+        /// Maximum total bytes across retained snapshot directories.
+        #[arg(long)]
+        max_bytes: Option<u64>,
+        /// Snapshot id exempt from collection (repeatable).
+        #[arg(long = "keep")]
+        keep: Vec<String>,
+        /// Report what would be removed without deleting.
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit the `GcReport` as JSON to stdout.
         #[arg(long)]
         json: bool,
     },
@@ -713,6 +742,41 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                     "restored target={} changes={}",
                     target.display(),
                     diff.total_changes()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::SnapshotGc {
+            dir,
+            older_than,
+            max_count,
+            max_bytes,
+            keep,
+            dry_run,
+            json,
+        } => {
+            let report = gc_snapshots(
+                &dir,
+                &GcOptions {
+                    older_than_secs: older_than,
+                    max_count,
+                    max_bytes,
+                    keep,
+                    dry_run,
+                },
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                for id in &report.removed {
+                    println!("- {id}");
+                }
+                println!(
+                    "gc scanned={} removed={} freed_bytes={} dry_run={}",
+                    report.scanned,
+                    report.removed.len(),
+                    report.freed_bytes,
+                    report.dry_run
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -1736,6 +1800,7 @@ fn dispatch_platform(
         #[cfg(feature = "pull")]
         Commands::Pull { .. } => Ok(ExitCode::SUCCESS),
         Commands::Snapshot { .. }
+        | Commands::SnapshotGc { .. }
         | Commands::Diff { .. }
         | Commands::Restore { .. }
         | Commands::InitBundle { .. }
