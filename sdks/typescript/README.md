@@ -18,6 +18,20 @@ const record = await client.wait(run.run_id, { timeoutMs: 120_000 });
 console.log(record.status, (await client.output(run.run_id)).toString());
 ```
 
+## Transports
+
+- **`BoxletClient`** — HTTP/1.1 over the serve Unix socket (canonical).
+- **`StdioClient`** — line-delimited JSON-RPC 2.0 over a spawned
+  `boxlet serve --stdio` subprocess (`run.submit`/`run.get`/`run.cancel`):
+
+```js
+import { StdioClient } from '@boxlet/client';
+
+const client = new StdioClient(); // spawns `boxlet serve --stdio`
+const run = await client.submitRun('/path/to/bundle');
+client.close();
+```
+
 ## API surface
 
 | Method | Endpoint | Returns |

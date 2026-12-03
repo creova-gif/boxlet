@@ -67,3 +67,12 @@ export declare class BoxletClient {
   artifacts(runId: string): Promise<Record<string, unknown>>;
   wait(runId: string, opts?: WaitOptions): Promise<RunRecord>;
 }
+
+/** Line-delimited JSON-RPC 2.0 client over `boxlet serve --stdio`. */
+export declare class StdioClient {
+  constructor(command?: string[]);
+  submitRun(bundle: string, opts?: SubmitRunOptions): Promise<RunRecord>;
+  getRun(runId: string): Promise<RunRecord>;
+  cancelRun(runId: string): Promise<RunRecord>;
+  close(): void;
+}

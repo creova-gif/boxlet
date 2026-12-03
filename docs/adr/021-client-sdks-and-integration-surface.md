@@ -66,6 +66,8 @@ surface, no RPC framework, no generated stubs in v1.
   JSON-RPC 2.0 over a spawned `boxlet serve --stdio` subprocess —
   `run.submit`/`run.get`/`run.cancel` with domain-error mapping back to
   `BoxletError`. Verified against the real binary.
-- Follow-ons: `--stdio` mode in the TS client, template verify helpers
-  wrapping `template verify`, receipt verification helper
-  (`attest verify` parity) in SDK form.
+- `StdioClient` in the TS SDK (implemented): same JSON-RPC contract via
+  `node:child_process` + `node:readline`; both SDKs now cover both
+  transports.
+- Follow-ons: template verify helpers wrapping `template verify`,
+  receipt verification helper (`attest verify` parity) in SDK form.

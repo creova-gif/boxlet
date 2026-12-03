@@ -7,7 +7,12 @@ import http from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { BoxletClient, BoxletError, defaultSocketPath } from '../index.js';
+import {
+  BoxletClient,
+  BoxletError,
+  StdioClient,
+  defaultSocketPath,
+} from '../index.js';
 
 function makeRecord(runId = 'run_1-1', status = 'succeeded') {
   return {
@@ -121,4 +126,51 @@ test('default socket path', () => {
     ? path.join(process.env.XDG_RUNTIME_DIR, 'boxlet', 'serve.sock')
     : `/tmp/boxlet-${process.getuid()}/serve.sock`;
   assert.equal(defaultSocketPath(), expected);
+});
+
+const STUB_SERVER = path.join(
+  path.dirname(new URL(import.meta.url).pathname),
+  '..',
+  'stub_stdio_server.js',
+);
+
+test('stdio client submit/get/cancel roundtrip', async () => {
+  const client = new StdioClient([process.execPath, STUB_SERVER]);
+  try {
+    const run = await client.submitRun('/b', { id: 'run_7-1', timeout_secs: 5 });
+    assert.equal(run.run_id, 'run_7-1');
+    assert.equal(run.status, 'queued');
+
+    const got = await client.getRun('run_7-1');
+    assert.equal(got.status, 'succeeded');
+
+    const cancelled = await client.cancelRun('run_7-1');
+    assert.equal(cancelled.status, 'cancelled');
+  } finally {
+    client.close();
+  }
+});
+
+test('stdio client method not found maps to BoxletError', async () => {
+  const client = new StdioClient([process.execPath, STUB_SERVER]);
+  try {
+    await assert.rejects(
+      () => client._rpc('run.bogus'),
+      (e) => e instanceof BoxletError && e.code === 'method_not_found',
+    );
+  } finally {
+    client.close();
+  }
+});
+
+test('stdio client missing executable rejects', async () => {
+  const client = new StdioClient(['definitely-not-a-real-binary-xyz']);
+  try {
+    await assert.rejects(
+      () => client.getRun('run_x'),
+      (e) => e instanceof BoxletError && e.code === 'transport_error',
+    );
+  } finally {
+    client.close();
+  }
 });

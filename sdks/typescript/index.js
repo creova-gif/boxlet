@@ -4,6 +4,8 @@
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import readline from 'node:readline';
 
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 
@@ -263,3 +265,212 @@ export class BoxletClient {
     }
   }
 }
+
+// JSON-RPC error codes used by serve.rs.
+const RPC_PARSE_ERROR = -32700;
+const RPC_INVALID_REQUEST = -32600;
+const RPC_METHOD_NOT_FOUND = -32601;
+const RPC_INVALID_PARAMS = -32602;
+const RPC_SERVER_ERROR = -32000;
+const RPC_NOT_FOUND = -32004;
+
+const DEFAULT_STDIO_COMMAND = ['boxlet', 'serve', '--stdio'];
+
+/**
+ * Line-delimited JSON-RPC 2.0 client over a spawned `boxlet serve --stdio`
+ * subprocess (ADR-015/ADR-021) — the embed/parity transport for agent
+ * harnesses. Notifications receive no response.
+ */
+export class StdioClient {
+  /**
+   * @param {string[]} [command] argv, default ['boxlet','serve','--stdio']
+   */
+  constructor(command) {
+    const argv = command ?? DEFAULT_STDIO_COMMAND;
+    this._argv = argv;
+    this._proc = spawn(argv[0], argv.slice(1), {
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    this._nextId = 0;
+    this._pending = new Map();
+    const failAll = (e) => {
+      for (const slot of this._pending.values()) {
+        if (slot.timer) clearTimeout(slot.timer);
+        slot.reject(e);
+      }
+      this._pending.clear();
+    };
+    this._proc.on('error', (e) =>
+      failAll(
+        new BoxletError(
+          'transport_error',
+          `stdio serve failed: ${e.message}`,
+          false,
+        ),
+      ),
+    );
+    this._proc.on('exit', () =>
+      failAll(
+        new BoxletError('transport_error', 'stdio serve process exited', false),
+      ),
+    );
+    this._rl = readline.createInterface({ input: this._proc.stdout });
+    this._rl.on('line', (line) => this._onLine(line));
+  }
+
+  /** @param {string} line */
+  _onLine(line) {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    /** @type {any} */
+    let msg;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    const rid = msg.id;
+    if (typeof rid !== 'number') return; // notification or unknown id
+    const slot = this._pending.get(rid);
+    if (!slot) return;
+    this._pending.delete(rid);
+    if (slot.timer) clearTimeout(slot.timer);
+    slot.resolve(msg);
+  }
+
+  /**
+   * @param {string} method
+   * @param {Record<string, unknown>} [params]
+   * @returns {Promise<any>}
+   * @private
+   */
+  _rpc(method, params) {
+    if (!this._proc.stdin) {
+      return Promise.reject(
+        new BoxletError('transport_error', 'StdioClient not started', false),
+      );
+    }
+    const rid = ++this._nextId;
+    /** @type {{resolve: Function, reject: Function, timer?: NodeJS.Timeout}} */
+    const slot = {};
+    const promise = new Promise((resolve, reject) => {
+      slot.resolve = resolve;
+      slot.reject = reject;
+    });
+    slot.timer = setTimeout(() => {
+      this._pending.delete(rid);
+      slot.reject(
+        new BoxletError(
+          'transport_error',
+          `timed out waiting for response to '${method}'`,
+          true,
+        ),
+      );
+    }, 60_000);
+    slot.timer.unref();
+    this._pending.set(rid, slot);
+    /** @type {Record<string, unknown>} */
+    const request = { jsonrpc: '2.0', id: rid, method };
+    if (params !== undefined) request.params = params;
+    try {
+      this._proc.stdin.write(JSON.stringify(request) + '\n');
+    } catch (e) {
+      clearTimeout(slot.timer);
+      this._pending.delete(rid);
+      return Promise.reject(
+        new BoxletError(
+          'transport_error',
+          `stdio serve pipe broken: ${e.message}`,
+          false,
+        ),
+      );
+    }
+    return promise.then((msg) => {
+      if (msg && typeof msg === 'object' && 'error' in msg) {
+        const err = /** @type {any} */ (msg).error ?? {};
+        const message = String(err.message ?? '');
+        const idx = message.indexOf(': ');
+        const code = idx > 0 ? message.slice(0, idx) : '';
+        const detail = idx > 0 ? message.slice(idx + 2) : message;
+        const mapped =
+          code && /^[a-z0-9_]+$/.test(code)
+            ? code
+            : {
+                [RPC_PARSE_ERROR]: 'invalid_request',
+                [RPC_INVALID_REQUEST]: 'invalid_request',
+                [RPC_METHOD_NOT_FOUND]: 'method_not_found',
+                [RPC_INVALID_PARAMS]: 'invalid_request',
+                [RPC_SERVER_ERROR]: 'internal',
+                [RPC_NOT_FOUND]: 'run_not_found',
+              }[err.code] ?? 'internal';
+        throw new BoxletError(mapped, detail || message, false);
+      }
+      return msg && typeof msg === 'object' ? msg.result : msg;
+    });
+  }
+
+  /**
+   * run.submit
+   * @param {string} bundle
+   * @param {{id?: string, policy?: object, timeout_secs?: number}} [opts]
+   * @returns {Promise<RunRecord>}
+   */
+  async submitRun(bundle, opts = {}) {
+    /** @type {Record<string, unknown>} */
+    const params = { bundle };
+    if (opts.id !== undefined) params.id = opts.id;
+    if (opts.policy !== undefined) params.policy = opts.policy;
+    if (opts.timeout_secs !== undefined) params.timeout_secs = opts.timeout_secs;
+    return /** @type {RunRecord} */ (await this._rpc('run.submit', params));
+  }
+
+  /**
+   * run.get
+   * @param {string} runId
+   * @returns {Promise<RunRecord>}
+   */
+  async getRun(runId) {
+    return /** @type {RunRecord} */ (
+      await this._rpc('run.get', { run_id: runId })
+    );
+  }
+
+  /**
+   * run.cancel
+   * @param {string} runId
+   * @returns {Promise<RunRecord>}
+   */
+  async cancelRun(runId) {
+    return /** @type {RunRecord} */ (
+      await this._rpc('run.cancel', { run_id: runId })
+    );
+  }
+
+  /** Terminate the subprocess and close pipes. */
+  close() {
+    try {
+      this._rl?.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      this._proc.stdin?.end();
+      this._proc.stdin?.destroy();
+      this._proc.stdout?.destroy();
+      this._proc.stderr?.destroy();
+    } catch {
+      /* ignore */
+    }
+    if (this._proc.exitCode === null) {
+      this._proc.kill('SIGTERM');
+      setTimeout(() => {
+        try {
+          if (this._proc.exitCode === null) this._proc.kill('SIGKILL');
+        } catch {
+          /* ignore */
+        }
+      }, 2000).unref();
+    }
+  }
+}
+
