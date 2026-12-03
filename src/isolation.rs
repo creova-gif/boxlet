@@ -6,7 +6,7 @@
 //! — never a bare claim. Probes requiring facilities the backend lacks are
 //! reported `skip`, not silently passed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -80,6 +80,16 @@ pub struct ReproResult {
     pub stdout_sha256: Option<String>,
 }
 
+/// Failure-recovery scenario outcome (ADR-019): snapshot → mutate via a
+/// real sandbox run → restore → verify the mutation is gone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryResult {
+    /// True when the post-restore rootfs matched the snapshot.
+    pub ok: bool,
+    /// Evidence detail.
+    pub detail: String,
+}
+
 /// Aggregated isolation suite report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IsolationReport {
@@ -89,6 +99,8 @@ pub struct IsolationReport {
     pub probes: Vec<ProbeResult>,
     /// Workload reproducibility result.
     pub reproducibility: Option<ReproResult>,
+    /// Snapshot/restore failure-recovery result.
+    pub recovery: Option<RecoveryResult>,
     /// Count of `pass` probes.
     pub passed: usize,
     /// Count of `fail` probes.
@@ -98,9 +110,10 @@ pub struct IsolationReport {
 }
 
 impl IsolationReport {
-    /// True when no probe failed (skips do not fail the suite).
+    /// True when no probe failed and recovery (if run) passed
+    /// (skips do not fail the suite).
     pub fn ok(&self) -> bool {
-        self.failed == 0
+        self.failed == 0 && self.recovery.as_ref().map(|r| r.ok).unwrap_or(true)
     }
 
     /// Renders the report as a GitHub-Flavored Markdown table.
@@ -130,6 +143,14 @@ impl IsolationReport {
                 r.iterations,
                 r.identical,
                 r.stdout_sha256.as_deref().unwrap_or("n/a")
+            );
+        }
+        if let Some(r) = &self.recovery {
+            let _ = writeln!(
+                out,
+                "\n**Failure recovery:** {} — {}",
+                if r.ok { "pass" } else { "fail" },
+                r.detail
             );
         }
         let _ = writeln!(
@@ -434,14 +455,111 @@ impl<B: crate::traits::RuntimeBackend> Engine<B> {
             });
         }
 
+        // Failure recovery (ADR-019): snapshot rootfs → mutate via a real
+        // sandbox run → restore → assert the mutation is gone. Runs against
+        // the bundle's live rootfs; the snapshot is always restored.
+        let recovery = self.run_recovery_check(bundle)?;
+
         Ok(IsolationReport {
             backend,
             probes,
             reproducibility,
+            recovery: Some(recovery),
             passed,
             failed,
             skipped,
         })
+    }
+
+    /// Snapshot → sandbox mutation → restore → verify (ADR-019).
+    fn run_recovery_check(&self, bundle: &Path) -> Result<RecoveryResult> {
+        use crate::oci::load_bundle_spec;
+        use crate::snapshot::WorkspaceSnapshot;
+
+        const MARKER: &str = ".boxlet-recovery-probe";
+        let fail = |detail: String| RecoveryResult { ok: false, detail };
+
+        let base_spec = load_bundle_spec(bundle)?;
+        let configured_rootfs = base_spec
+            .root()
+            .as_ref()
+            .map(|r| r.path().clone())
+            .unwrap_or_else(|| PathBuf::from("rootfs"));
+        let rootfs = if configured_rootfs.is_absolute() {
+            configured_rootfs
+        } else {
+            bundle.join(configured_rootfs)
+        };
+        if !rootfs.is_dir() {
+            return Ok(fail(format!(
+                "bundle rootfs '{}' is not a directory",
+                rootfs.display()
+            )));
+        }
+
+        let snap_tmp = std::env::temp_dir().join(format!(
+            "boxlet-iso-recovery-{}-{}",
+            std::process::id(),
+            crate::receipt::unix_ms_now()
+        ));
+        std::fs::create_dir_all(&snap_tmp).map_err(|e| crate::error::BoxletError::Runtime {
+            subsystem: "isolation",
+            message: format!("recovery tempdir {}: {e}", snap_tmp.display()),
+        })?;
+        let snap = match WorkspaceSnapshot::create("iso-recovery", &rootfs, &snap_tmp) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&snap_tmp);
+                return Err(e);
+            }
+        };
+
+        // Mutate the rootfs from inside a real sandbox run.
+        let marker = rootfs.join(MARKER);
+        let policy = ExecutionPolicy {
+            args_override: Some(sh(&format!("echo boxlet-recovery > /{MARKER}"))),
+            ..ExecutionPolicy::default()
+        };
+        policy.validate()?;
+        let run_id = format!("iso-recovery-{}", crate::receipt::unix_ms_now());
+        let run_result = self.run(&run_id, bundle, &policy);
+
+        let mutation_observed = marker.exists();
+        // Always restore — even when the run or mutation failed.
+        let restore_result = snap.restore(&rootfs);
+        let restored_clean = !marker.exists();
+
+        match (run_result, restore_result) {
+            (Err(e), _) => {
+                let _ = std::fs::remove_dir_all(&snap_tmp);
+                Ok(fail(format!("mutation run failed: {e}")))
+            }
+            (Ok(_), Err(e)) => {
+                let _ = std::fs::remove_dir_all(&snap_tmp);
+                Ok(fail(format!("snapshot restore failed: {e}")))
+            }
+            (Ok(res), Ok(_)) => {
+                let _ = std::fs::remove_dir_all(&snap_tmp);
+                if !mutation_observed {
+                    Ok(fail(format!(
+                        "mutation did not land (exit={:?}) — probe inconclusive",
+                        res.exit_code
+                    )))
+                } else if restored_clean {
+                    Ok(RecoveryResult {
+                        ok: true,
+                        detail: format!(
+                            "marker written (exit={:?}) and removed by restore",
+                            res.exit_code
+                        ),
+                    })
+                } else {
+                    Ok(fail(
+                        "restore completed but marker still present".to_string(),
+                    ))
+                }
+            }
+        }
     }
 }
 
@@ -526,6 +644,7 @@ mod tests {
                 duration_ms: 1,
             }],
             reproducibility: None,
+            recovery: None,
             passed: 1,
             failed: 0,
             skipped: 0,

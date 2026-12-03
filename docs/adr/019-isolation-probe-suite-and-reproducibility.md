@@ -60,3 +60,14 @@ networking on non-Linux) report `skip`, never silent pass.
   follow-on: this suite produces the boxlet-side evidence; comparison
   harnesses come once a KVM-capable runner exists.
 - New probes are added as code + ADR note, keeping the battery reviewed.
+
+## Addendum — failure-recovery scenario
+
+`run_isolation_suite` also executes a recovery scenario against the
+bundle's live rootfs: `WorkspaceSnapshot::create` checkpoints the rootfs,
+a real sandbox run writes a marker file, `snapshot.restore` rolls back,
+and the report asserts the marker is gone (`RecoveryResult`). The snapshot
+is restored on every outcome path; inconclusive mutations (run error or
+marker never landed) report `ok: false` with evidence rather than passing.
+The snapshot copy cost is proportional to rootfs size — acceptable for a
+verification command, not a hot path.
