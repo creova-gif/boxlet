@@ -76,3 +76,31 @@ export declare class StdioClient {
   cancelRun(runId: string): Promise<RunRecord>;
   close(): void;
 }
+
+export interface VerifyCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface TemplateVerifyReport {
+  valid: boolean;
+  template: string;
+  checks: VerifyCheck[];
+}
+
+export interface ReceiptVerifyReport {
+  receipt_id: string;
+  valid: boolean;
+  checks: VerifyCheck[];
+}
+
+export declare function verifyTemplate(
+  template: string,
+  opts?: { bundle?: string; keyFingerprint?: string },
+): Promise<TemplateVerifyReport>;
+
+export declare function verifyReceipt(
+  receipt: string,
+  opts?: { ledger?: string; checkpoint?: string; keyFingerprint?: string },
+): Promise<ReceiptVerifyReport>;

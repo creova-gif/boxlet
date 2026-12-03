@@ -12,6 +12,8 @@ import {
   BoxletError,
   StdioClient,
   defaultSocketPath,
+  verifyReceipt,
+  verifyTemplate,
 } from '../index.js';
 
 function makeRecord(runId = 'run_1-1', status = 'succeeded') {
@@ -172,5 +174,72 @@ test('stdio client missing executable rejects', async () => {
     );
   } finally {
     client.close();
+  }
+});
+
+// -- verify helpers ---------------------------------------------------------
+
+const STUB_BOXLET = path.join(
+  path.dirname(new URL(import.meta.url).pathname),
+  '..',
+  'stub_boxlet.mjs',
+);
+
+test('verifyTemplate args and report', async () => {
+  const logFile = path.join(
+    path.dirname(new URL(import.meta.url).pathname),
+    '.stub_argv.jsonl',
+  );
+  const { writeFileSync, readFileSync, rmSync, chmodSync } = await import('node:fs');
+  chmodSync(STUB_BOXLET, 0o755);
+  writeFileSync(logFile, '');
+  process.env.BOXLET_BIN = STUB_BOXLET;
+  process.env.BOXLET_STUB_LOG = logFile;
+  try {
+    const report = await verifyTemplate('tpl.json', {
+      bundle: 'bundle',
+      keyFingerprint: 'ed25519:abc',
+    });
+    assert.equal(report.valid, true);
+    assert.equal(report.template, 'stub');
+    const inv = JSON.parse(readFileSync(logFile, 'utf8').trim().split('\n')[0]);
+    assert.deepEqual(inv, [
+      'template-verify', 'tpl.json', '--json',
+      '--bundle', 'bundle',
+      '--key-fingerprint', 'ed25519:abc',
+    ]);
+  } finally {
+    delete process.env.BOXLET_BIN;
+    delete process.env.BOXLET_STUB_LOG;
+    rmSync(logFile, { force: true });
+  }
+});
+
+test('verifyReceipt returns report even when invalid (exit 1)', async () => {
+  const { chmodSync } = await import('node:fs');
+  chmodSync(STUB_BOXLET, 0o755);
+  process.env.BOXLET_BIN = STUB_BOXLET;
+  try {
+    const report = await verifyReceipt('rcpt.json', {
+      ledger: 'audit.jsonl',
+      checkpoint: 'cp.json',
+      keyFingerprint: 'ed25519:abc',
+    });
+    assert.equal(report.valid, false);
+    assert.equal(report.receipt_id, 'rcpt_test');
+  } finally {
+    delete process.env.BOXLET_BIN;
+  }
+});
+
+test('verify helpers missing binary raises BoxletError', async () => {
+  process.env.BOXLET_BIN = '/nonexistent/boxlet';
+  try {
+    await assert.rejects(
+      () => verifyTemplate('tpl.json'),
+      (e) => e instanceof BoxletError && e.code === 'transport_error',
+    );
+  } finally {
+    delete process.env.BOXLET_BIN;
   }
 });

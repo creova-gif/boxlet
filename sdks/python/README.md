@@ -34,6 +34,20 @@ with StdioClient() as client:  # spawns `boxlet serve --stdio`
     run = client.submit_run("/path/to/bundle")
 ```
 
+## Verify helpers
+
+`verify_template` / `verify_receipt` wrap `boxlet template-verify --json`
+and `boxlet verify --json`, returning the parsed reports. They shell out
+to the boxlet binary (`BOXLET_BIN` env or PATH) so signature verification
+always uses the canonical implementation:
+
+```python
+from boxlet_client import verify_template, verify_receipt
+
+tpl = verify_template("tpl.json", bundle="bundle")   # {valid, template, checks}
+rcpt = verify_receipt("receipt.json", ledger="audit.jsonl")
+```
+
 ## API surface
 
 | Method | Endpoint | Returns |

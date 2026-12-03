@@ -4,8 +4,11 @@
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import readline from 'node:readline';
+
+const execFileAsync = promisify(execFile);
 
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 
@@ -472,5 +475,87 @@ export class StdioClient {
       }, 2000).unref();
     }
   }
+}
+
+// -- verify helpers (ADR-020/ADR-021) ---------------------------------------
+// These shell out to the boxlet binary so signature verification always
+// uses the canonical implementation — no ported crypto in the SDK.
+
+/**
+ * @param {string[]} argv
+ * @returns {Promise<any>} parsed JSON stdout
+ * @private
+ */
+async function boxletJson(argv) {
+  const bin = process.env.BOXLET_BIN;
+  const cmd = bin ?? 'boxlet';
+  /** @type {string} */
+  let stdout;
+  try {
+    const res = await execFileAsync(cmd, argv, {
+      timeout: 120_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    stdout = res.stdout;
+  } catch (e) {
+    // verify commands exit non-zero when the artifact is invalid — the
+    // JSON report on stdout is still authoritative.
+    const err = /** @type {any} */ (e);
+    if (typeof err.stdout === 'string' && err.stdout.trim()) {
+      stdout = err.stdout;
+    } else if (err && err.code === 'ENOENT') {
+      throw new BoxletError(
+        'transport_error',
+        'boxlet binary not found on PATH (set BOXLET_BIN)',
+        false,
+      );
+    } else {
+      throw new BoxletError(
+        'transport_error',
+        `boxlet verify failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+  try {
+    return JSON.parse(stdout);
+  } catch (e) {
+    throw new BoxletError(
+      'protocol_error',
+      `boxlet verify produced non-JSON output: ${stdout.slice(0, 200)}`,
+    );
+  }
+}
+
+/**
+ * Run `boxlet template-verify --json`.
+ * @param {string} template path to boxlet-template/v1 JSON
+ * @param {{bundle?: string, keyFingerprint?: string}} [opts]
+ * @returns {Promise<{valid: boolean, template: string, checks: Array<{name:string, ok:boolean, detail:string}>}>}
+ */
+export function verifyTemplate(template, opts = {}) {
+  /** @type {string[]} */
+  const argv = ['template-verify', template, '--json'];
+  if (opts.bundle !== undefined) argv.push('--bundle', opts.bundle);
+  if (opts.keyFingerprint !== undefined) {
+    argv.push('--key-fingerprint', opts.keyFingerprint);
+  }
+  return boxletJson(argv);
+}
+
+/**
+ * Run `boxlet verify --json`.
+ * @param {string} receipt path to boxlet-receipt/v1 JSON
+ * @param {{ledger?: string, checkpoint?: string, keyFingerprint?: string}} [opts]
+ * @returns {Promise<{receipt_id: string, valid: boolean, checks: Array<{name:string, ok:boolean, detail:string}>}>}
+ */
+export function verifyReceipt(receipt, opts = {}) {
+  /** @type {string[]} */
+  const argv = ['verify', receipt, '--json'];
+  if (opts.ledger !== undefined) argv.push('--ledger', opts.ledger);
+  if (opts.checkpoint !== undefined) argv.push('--checkpoint', opts.checkpoint);
+  if (opts.keyFingerprint !== undefined) {
+    argv.push('--key-fingerprint', opts.keyFingerprint);
+  }
+  return boxletJson(argv);
 }
 

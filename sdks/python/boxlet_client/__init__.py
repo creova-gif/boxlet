@@ -12,6 +12,7 @@ from .client import (
     default_socket_path,
 )
 from .stdio import StdioClient
+from .verify import verify_receipt, verify_template
 
 __all__ = [
     "ApiError",
@@ -21,5 +22,7 @@ __all__ = [
     "RunStatus",
     "StdioClient",
     "default_socket_path",
+    "verify_receipt",
+    "verify_template",
 ]
 __version__ = "0.1.0"

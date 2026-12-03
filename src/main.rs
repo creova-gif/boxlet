@@ -149,6 +149,9 @@ enum Commands {
         /// Render the provenance chain and per-check results.
         #[arg(long)]
         explain: bool,
+        /// Emit the verification report as JSON (`{receipt_id, valid, checks}`).
+        #[arg(long, conflicts_with = "explain")]
+        json: bool,
         /// Audit `.jsonl` ledger to check the embedded audit head against.
         #[arg(long)]
         ledger: Option<PathBuf>,
@@ -778,10 +781,11 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Verify {
             receipt,
             explain,
+            json,
             ledger,
             checkpoint,
             key_fingerprint,
-        } => dispatch_verify(receipt, explain, ledger, checkpoint, key_fingerprint),
+        } => dispatch_verify(receipt, explain, json, ledger, checkpoint, key_fingerprint),
         Commands::Cost {
             file,
             prometheus,
@@ -1187,6 +1191,7 @@ fn dispatch_attest(command: AttestCommand) -> Result<ExitCode> {
 fn dispatch_verify(
     receipt: PathBuf,
     explain: bool,
+    json: bool,
     ledger: Option<PathBuf>,
     checkpoint: Option<PathBuf>,
     key_fingerprint: Option<String>,
@@ -1274,7 +1279,16 @@ fn dispatch_verify(
         eprintln!("warning: --checkpoint without --ledger verifies the checkpoint signature only");
     }
 
-    if explain {
+    if json {
+        let payload = serde_json::json!({
+            "receipt_id": doc.receipt_id,
+            "valid": report.valid,
+            "checks": report.checks.iter().map(|(n, ok, d)| serde_json::json!({
+                "name": n, "ok": ok, "detail": d,
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else if explain {
         print!("{}", boxlet::explain_verify(&report, &doc));
     } else {
         println!(

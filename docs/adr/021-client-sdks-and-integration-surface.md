@@ -69,5 +69,13 @@ surface, no RPC framework, no generated stubs in v1.
 - `StdioClient` in the TS SDK (implemented): same JSON-RPC contract via
   `node:child_process` + `node:readline`; both SDKs now cover both
   transports.
-- Follow-ons: template verify helpers wrapping `template verify`,
-  receipt verification helper (`attest verify` parity) in SDK form.
+- Verify helpers in both SDKs (implemented): `verify_template`/
+  `verify_receipt` (Python) and `verifyTemplate`/`verifyReceipt` (TS)
+  wrap `boxlet template-verify --json` / `boxlet verify --json`,
+  shelling out to the binary (`BOXLET_BIN` or PATH) so signature
+  verification always uses the canonical implementation — no ported
+  crypto. `boxlet verify` gained a `--json` report mode to support this.
+  Verified end-to-end: signed template verifies, tampered template
+  fails `signature.sig`.
+- Remaining follow-ons: none planned for v1; SDK surface tracks the
+  serve/template/receipt contracts as they evolve.

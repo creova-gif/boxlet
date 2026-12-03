@@ -32,6 +32,20 @@ const run = await client.submitRun('/path/to/bundle');
 client.close();
 ```
 
+## Verify helpers
+
+`verifyTemplate` / `verifyReceipt` wrap `boxlet template-verify --json`
+and `boxlet verify --json` (binary via `BOXLET_BIN` or PATH), returning
+the parsed reports — including `valid: false` reports, since verify
+commands exit non-zero on invalid artifacts:
+
+```js
+import { verifyTemplate, verifyReceipt } from '@boxlet/client';
+
+const tpl = await verifyTemplate('tpl.json', { bundle: 'bundle' });
+const rcpt = await verifyReceipt('receipt.json', { ledger: 'audit.jsonl' });
+```
+
 ## API surface
 
 | Method | Endpoint | Returns |
