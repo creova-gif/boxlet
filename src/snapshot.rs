@@ -936,8 +936,7 @@ pub fn gc_snapshots(base: &Path, opts: &GcOptions) -> Result<GcReport> {
         });
     }
 
-    let keep: std::collections::BTreeSet<&str> =
-        opts.keep.iter().map(String::as_str).collect();
+    let keep: std::collections::BTreeSet<&str> = opts.keep.iter().map(String::as_str).collect();
     let mut candidates: Vec<GcCandidate> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
 
@@ -1001,9 +1000,7 @@ pub fn gc_snapshots(base: &Path, opts: &GcOptions) -> Result<GcReport> {
     // Pass 1: TTL eviction.
     let mut retained: Vec<GcCandidate> = Vec::with_capacity(candidates.len());
     for cand in candidates {
-        let expired = ttl_ms.is_some_and(|ttl| {
-            cand.modified_ms.saturating_add(ttl) < now_ms
-        });
+        let expired = ttl_ms.is_some_and(|ttl| cand.modified_ms.saturating_add(ttl) < now_ms);
         if expired {
             report.removed.push(cand.id);
             report.freed_bytes = report.freed_bytes.saturating_add(cand.size_bytes);
@@ -1403,7 +1400,10 @@ mod tests {
             },
         )?;
         assert_eq!(report.scanned, 3);
-        assert_eq!(report.removed, vec!["snap-a".to_string(), "snap-b".to_string()]);
+        assert_eq!(
+            report.removed,
+            vec!["snap-a".to_string(), "snap-b".to_string()]
+        );
         assert!(!base.join("snap-a").exists());
         assert!(!base.join("snap-b").exists());
         assert!(base.join("snap-c").exists());
