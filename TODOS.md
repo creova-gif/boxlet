@@ -18,10 +18,12 @@ Deferred work captured during `/plan-ceo-review` of the boxlet v11 design
 - **Agent OS north-star items.** Session persistence beyond the minimal
   run-chain primitive, agent-to-agent messaging, tool marketplace — documented
   direction, explicitly out of v11 scope.
-- **Snapshot store retention/GC policy.** Partially shipped: `boxlet
-  snapshot-gc` (`gc_snapshots`) provides TTL/max-count/max-bytes eviction,
-  `--keep` pinning, and `--dry-run` over a snapshot base dir — covering
-  workspace rootfs snapshots today. Still needed for Firecracker
-  multi-GB VM snapshots: refcounting for forks (a fork shares parent state
-  until written), per-session/per-class retention, and store-size metrics.
+- **Snapshot store retention/GC policy.** Filesystem side shipped:
+  `boxlet snapshot-gc` (`gc_snapshots`) provides TTL/max-count/max-bytes
+  eviction, `--keep` pinning, and `--dry-run`. VM side shipped in ADR-022:
+  `boxlet checkpoint gc` adds fork refcounting (payload owners referenced by
+  live forks are protected), per-class TTL overrides (`--class-ttl`),
+  `--keep` pins, dry-run, and `checkpoint stats` store metrics. Still
+  needed: a sweeper for manifest-less orphan payload dirs left by crashed
+  `checkpoint create` runs, and CPU-template enforcement at restore time.
   Surfaced by /plan-ceo-review Section 7.

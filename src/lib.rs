@@ -26,6 +26,7 @@ pub mod serve;
 pub mod snapshot;
 pub mod template;
 pub mod traits;
+pub mod vmsnap;
 #[cfg(target_os = "linux")]
 pub mod vsock;
 
@@ -35,7 +36,7 @@ pub use doctor::{run_doctor, DoctorCheck, DoctorReport, DoctorStatus};
 pub use engine::{BranchBatchReport, BranchExecutionResult, BranchSpec, Engine, PruneReport};
 pub use eval::{CandidateVerdict, EvalReport, EvalRubric, EvalSpec};
 #[cfg(unix)]
-pub use fc::FirecrackerProcess;
+pub use fc::{FirecrackerApiClient, FirecrackerProcess, SnapshotType};
 pub use image::{
     export_rootfs_tar, import_rootfs_tar, pack_oci_image_layout, unpack_oci_image_layout,
     OciImageLayoutReport, OciLayerDescriptor, RootfsArchiveReport,
@@ -75,6 +76,11 @@ pub use template::{
     sign_template, sign_template_file, template_canonical_bytes, verify_template, write_template,
     ExecutionTemplate, TemplateBundleBinding, TemplateIndex, TemplateIndexEntry,
     TemplateVerifyReport,
+};
+pub use vmsnap::{
+    VmGcOptions, VmGcReport, VmSnapshotEntry, VmSnapshotManifest, VmSnapshotStore, VmStoreStats,
+    MEM_FILE_NAME, SNAP_FILE_NAME, VMSTATE_FILE_NAME, VM_SNAPSHOT_MANIFEST_FILE,
+    VM_SNAPSHOT_MANIFEST_VERSION,
 };
 #[cfg(target_os = "linux")]
 pub use vsock::VsockStream;

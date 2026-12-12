@@ -18,6 +18,9 @@ use boxlet::oci::state::DEFAULT_STATE_ROOT;
 #[cfg(target_os = "linux")]
 use boxlet::policy::{merge_policies, ExecutionPolicy, IoMaxRule, NetworkMode};
 use boxlet::snapshot::{gc_snapshots, GcOptions, TreeManifest, WorkspaceSnapshot};
+use boxlet::vmsnap::{VmGcOptions, VmSnapshotManifest, VmSnapshotStore};
+#[cfg(unix)]
+use boxlet::{boxlet_home, FirecrackerApiClient, SnapshotType};
 use boxlet::{run_doctor, BundleBuilder, DoctorStatus, JsonlAuditLogger};
 
 const DEFAULT_CGROUP_PARENT: &str = "/sys/fs/cgroup/boxlet.slice";
@@ -70,6 +73,141 @@ enum AttestCommand {
         /// Output path (default: `<ledger>.checkpoint.json`).
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+}
+
+/// Subcommands of `boxlet checkpoint` — Firecracker VM-state snapshots
+/// (V11-M3, ADR-022). `create`/`fork`/`restore` drive a running VMM over its
+/// `--api-sock`; `list`/`gc`/`stats` operate on the local snapshot store and
+/// work without KVM.
+#[cfg(unix)]
+#[derive(Debug, Subcommand)]
+enum CheckpointCommand {
+    /// Create a VM snapshot on a running Firecracker VMM and register it.
+    Create {
+        /// Firecracker `--api-sock` of the running VMM.
+        #[arg(long)]
+        api_sock: PathBuf,
+        /// Snapshot id to register (directory name under the store).
+        id: String,
+        /// Snapshot payload type (`full` or `diff`; diff requires a VM that
+        /// was itself restored from a snapshot).
+        #[arg(long, value_parser = ["full", "diff"], default_value = "full")]
+        snapshot_type: String,
+        /// VM snapshot store base dir (default: `$BOXLET_HOME/vm-snapshots`).
+        #[arg(long)]
+        snapshot_dir: Option<PathBuf>,
+        /// Session label for per-session retention.
+        #[arg(long)]
+        session: Option<String>,
+        /// Workload class label for per-class retention overrides.
+        #[arg(long)]
+        class: Option<String>,
+        /// Guest memory pin in MiB (default: read from the VMM machine-config).
+        #[arg(long)]
+        mem_mib: Option<u64>,
+        /// Guest vCPU pin (default: read from the VMM machine-config).
+        #[arg(long)]
+        vcpu_count: Option<u8>,
+        /// CPU template compatibility pin.
+        #[arg(long, default_value = "host")]
+        cpu_template: String,
+        /// Guest kernel release compatibility pin.
+        #[arg(long)]
+        kernel_release: Option<String>,
+        /// Firecracker snapshot-format version pin.
+        #[arg(long, default_value = "1")]
+        snapshot_format: u32,
+        /// Emit the registered `VmSnapshotManifest` as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Load a registered snapshot into a running VMM and register the result
+    /// as a fork sharing the parent's payload until it diverges.
+    Fork {
+        /// Firecracker `--api-sock` of the target VMM.
+        #[arg(long)]
+        api_sock: PathBuf,
+        /// Registered snapshot id to load.
+        from: String,
+        /// New fork id to register.
+        new_id: String,
+        /// Do not resume the VM after loading (default: resume).
+        #[arg(long)]
+        no_resume: bool,
+        /// VM snapshot store base dir (default: `$BOXLET_HOME/vm-snapshots`).
+        #[arg(long)]
+        snapshot_dir: Option<PathBuf>,
+        /// Emit the child `VmSnapshotManifest` as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Load a registered snapshot into a running VMM without registering a
+    /// new manifest; optionally record the restored VM as a fork via `--as`.
+    Restore {
+        /// Firecracker `--api-sock` of the target VMM.
+        #[arg(long)]
+        api_sock: PathBuf,
+        /// Registered snapshot id to load.
+        id: String,
+        /// Register the restored VM as a new fork of `id` under this id.
+        #[arg(long = "as", value_name = "NEW_ID")]
+        as_new: Option<String>,
+        /// Do not resume the VM after loading (default: resume).
+        #[arg(long)]
+        no_resume: bool,
+        /// VM snapshot store base dir (default: `$BOXLET_HOME/vm-snapshots`).
+        #[arg(long)]
+        snapshot_dir: Option<PathBuf>,
+        /// Emit the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List registered VM snapshots with payload sharing and sizes.
+    List {
+        /// VM snapshot store base dir (default: `$BOXLET_HOME/vm-snapshots`).
+        #[arg(long)]
+        snapshot_dir: Option<PathBuf>,
+        /// Emit the entries as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Garbage-collect VM snapshots (retention, per-class TTL, fork-safe).
+    Gc {
+        /// VM snapshot store base dir (default: `$BOXLET_HOME/vm-snapshots`).
+        #[arg(long)]
+        snapshot_dir: Option<PathBuf>,
+        /// Remove snapshots older than this many seconds.
+        #[arg(long)]
+        older_than: Option<u64>,
+        /// Maximum number of snapshot manifests to retain.
+        #[arg(long)]
+        max_count: Option<usize>,
+        /// Maximum total payload bytes across retained snapshots.
+        #[arg(long)]
+        max_bytes: Option<u64>,
+        /// Snapshot id exempt from collection (repeatable).
+        #[arg(long = "keep")]
+        keep: Vec<String>,
+        /// Per-class TTL override (`class=seconds`, repeatable; overrides
+        /// `--older-than` for matching manifests).
+        #[arg(long = "class-ttl", value_name = "CLASS=SECS")]
+        class_ttl: Vec<String>,
+        /// Report what would be removed without deleting.
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit the `VmGcReport` as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print VM snapshot store metrics (counts, bytes, sharing topology).
+    Stats {
+        /// VM snapshot store base dir (default: `$BOXLET_HOME/vm-snapshots`).
+        #[arg(long)]
+        snapshot_dir: Option<PathBuf>,
+        /// Emit the stats as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -140,6 +278,13 @@ enum Commands {
     Attest {
         #[command(subcommand)]
         command: AttestCommand,
+    },
+    /// Manage Firecracker VM-state checkpoints: create, fork, restore, list,
+    /// gc, stats (V11-M3, ADR-022).
+    #[cfg(unix)]
+    Checkpoint {
+        #[command(subcommand)]
+        command: CheckpointCommand,
     },
     /// Verify a signed `boxlet-receipt/v1` offline against its embedded key,
     /// an optional pinned fingerprint, an audit ledger, and/or a chain checkpoint.
@@ -1229,6 +1374,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        #[cfg(unix)]
+        Commands::Checkpoint { command } => dispatch_checkpoint(command),
         other => dispatch_platform(
             cli.root,
             cli.cgroup_parent,
@@ -1864,6 +2011,8 @@ fn dispatch_platform(
         }
         #[cfg(feature = "pull")]
         Commands::Pull { .. } => Ok(ExitCode::SUCCESS),
+        #[cfg(unix)]
+        Commands::Checkpoint { command } => dispatch_checkpoint(command),
         Commands::Snapshot { .. }
         | Commands::SnapshotGc { .. }
         | Commands::Diff { .. }
@@ -2145,6 +2294,282 @@ fn generate_container_id() -> String {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!("boxlet-{}-{nanos}", std::process::id())
+}
+
+/// Default VM snapshot store: `$BOXLET_HOME/vm-snapshots` (or `--snapshot-dir`).
+#[cfg(unix)]
+fn vm_snapshot_dir(flag: Option<PathBuf>) -> PathBuf {
+    flag.unwrap_or_else(|| boxlet_home().join("vm-snapshots"))
+}
+
+/// Reads `vcpu_count`/`mem_size_mib`/`cpu_template` from the VMM's
+/// `GET /machine-config`, returning `None` fields on any failure so callers
+/// can fall back to explicit flags.
+#[cfg(unix)]
+fn machine_config_resources(
+    client: &FirecrackerApiClient,
+) -> (Option<u64>, Option<u8>, Option<String>) {
+    let Ok(body) = client.get("/machine-config") else {
+        return (None, None, None);
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return (None, None, None);
+    };
+    let mem = v.get("mem_size_mib").and_then(|x| x.as_u64());
+    let vcpu = v
+        .get("vcpu_count")
+        .and_then(|x| x.as_u64())
+        .map(|n| n as u8);
+    let cpu = v
+        .get("cpu_template")
+        .and_then(|x| x.as_str())
+        .map(str::to_string);
+    (mem, vcpu, cpu)
+}
+
+#[cfg(unix)]
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// `boxlet checkpoint` dispatch (V11-M3, ADR-022).
+#[cfg(unix)]
+fn dispatch_checkpoint(cmd: CheckpointCommand) -> Result<ExitCode> {
+    match cmd {
+        CheckpointCommand::Create {
+            api_sock,
+            id,
+            snapshot_type,
+            snapshot_dir,
+            session,
+            class,
+            mem_mib,
+            vcpu_count,
+            cpu_template,
+            kernel_release,
+            snapshot_format,
+            json,
+        } => {
+            let client = FirecrackerApiClient::connect(&api_sock)?;
+            let (mc_mem, mc_vcpu, mc_cpu) = machine_config_resources(&client);
+            let mem_mib = mem_mib
+                .or(mc_mem)
+                .ok_or_else(|| BoxletError::InvalidPolicy {
+                    reason: "cannot determine guest memory; pass --mem-mib".to_string(),
+                })?;
+            let vcpu_count = vcpu_count
+                .or(mc_vcpu)
+                .ok_or_else(|| BoxletError::InvalidPolicy {
+                    reason: "cannot determine guest vcpus; pass --vcpu-count".to_string(),
+                })?;
+            let cpu_template = if cpu_template == "host" {
+                mc_cpu.unwrap_or(cpu_template)
+            } else {
+                cpu_template
+            };
+            let stype = match snapshot_type.as_str() {
+                "full" => SnapshotType::Full,
+                "diff" => SnapshotType::Diff,
+                other => {
+                    return Err(BoxletError::InvalidPolicy {
+                        reason: format!("unknown snapshot type '{other}'"),
+                    })
+                }
+            };
+            let store = VmSnapshotStore::new(vm_snapshot_dir(snapshot_dir))?;
+            let dir = store.snapshot_dir(&id)?;
+            std::fs::create_dir_all(&dir).map_err(|source| BoxletError::StateStore {
+                path: dir.clone(),
+                source,
+            })?;
+            // VMM writes payload first; only then register the manifest so a
+            // failed create never leaves a manifest claiming missing payload.
+            client.create_snapshot(stype, &dir)?;
+            let manifest = VmSnapshotManifest {
+                manifest_version: boxlet::VM_SNAPSHOT_MANIFEST_VERSION,
+                snapshot_format_version: snapshot_format,
+                id: id.clone(),
+                parent_id: None,
+                payload_source: id.clone(),
+                cpu_template,
+                kernel_release,
+                mem_mib,
+                vcpu_count,
+                mem_file: Some(boxlet::MEM_FILE_NAME.to_string()),
+                vmstate_file: Some(boxlet::VMSTATE_FILE_NAME.to_string()),
+                snapshot_file: Some(boxlet::SNAP_FILE_NAME.to_string()),
+                rootfs_digest: None,
+                tap_device: None,
+                block_file: None,
+                vsock_socket: None,
+                session,
+                class,
+                created_at_unix: now_unix_secs(),
+            };
+            store.register(&manifest)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&manifest)?);
+            } else {
+                println!(
+                    "checkpoint={} dir={} type={}",
+                    manifest.id,
+                    dir.display(),
+                    snapshot_type
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        CheckpointCommand::Fork {
+            api_sock,
+            from,
+            new_id,
+            no_resume,
+            snapshot_dir,
+            json,
+        } => {
+            let store = VmSnapshotStore::new(vm_snapshot_dir(snapshot_dir))?;
+            let (mem, vmstate, snap) = store.resolve_payload(&from)?;
+            let client = FirecrackerApiClient::connect(&api_sock)?;
+            client.load_snapshot(&snap, &mem, &vmstate, !no_resume)?;
+            let child = store.fork(&from, &new_id)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&child)?);
+            } else {
+                println!(
+                    "fork={} from={} payload_source={} shared={}",
+                    child.id,
+                    from,
+                    child.payload_source,
+                    child.shares_payload()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        CheckpointCommand::Restore {
+            api_sock,
+            id,
+            as_new,
+            no_resume,
+            snapshot_dir,
+            json,
+        } => {
+            let store = VmSnapshotStore::new(vm_snapshot_dir(snapshot_dir))?;
+            let (mem, vmstate, snap) = store.resolve_payload(&id)?;
+            let client = FirecrackerApiClient::connect(&api_sock)?;
+            client.load_snapshot(&snap, &mem, &vmstate, !no_resume)?;
+            let mut registered = None;
+            if let Some(new_id) = as_new {
+                registered = Some(store.fork(&id, &new_id)?);
+            }
+            if json {
+                let out = serde_json::json!({
+                    "restored": id,
+                    "registered_fork": registered,
+                });
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            } else {
+                match &registered {
+                    Some(m) => println!("restored={} registered_fork={}", id, m.id),
+                    None => println!("restored={id}"),
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        CheckpointCommand::List { snapshot_dir, json } => {
+            let store = VmSnapshotStore::new(vm_snapshot_dir(snapshot_dir))?;
+            let entries = store.list()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else {
+                for e in &entries {
+                    let m = &e.manifest;
+                    println!(
+                        "{} parent={} payload={} size_bytes={} session={} class={}",
+                        m.id,
+                        m.parent_id.as_deref().unwrap_or("-"),
+                        m.payload_source,
+                        e.size_bytes,
+                        m.session.as_deref().unwrap_or("-"),
+                        m.class.as_deref().unwrap_or("-"),
+                    );
+                }
+                if entries.is_empty() {
+                    println!("(no vm snapshots)");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        CheckpointCommand::Gc {
+            snapshot_dir,
+            older_than,
+            max_count,
+            max_bytes,
+            keep,
+            class_ttl,
+            dry_run,
+            json,
+        } => {
+            let mut class_ttl_secs = std::collections::BTreeMap::new();
+            for raw in &class_ttl {
+                let (class, secs) =
+                    raw.split_once('=')
+                        .ok_or_else(|| BoxletError::InvalidPolicy {
+                            reason: format!("invalid --class-ttl '{raw}' (expected CLASS=SECS)"),
+                        })?;
+                let secs: u64 = secs.parse().map_err(|_| BoxletError::InvalidPolicy {
+                    reason: format!("invalid --class-ttl seconds '{secs}' in '{raw}'"),
+                })?;
+                class_ttl_secs.insert(class.to_string(), secs);
+            }
+            let store = VmSnapshotStore::new(vm_snapshot_dir(snapshot_dir))?;
+            let report = store.gc(&VmGcOptions {
+                older_than_secs: older_than,
+                class_ttl_secs,
+                max_count,
+                max_bytes,
+                keep,
+                dry_run,
+            })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                for id in &report.removed {
+                    println!("- {id}");
+                }
+                for id in &report.protected {
+                    println!("= {id} (protected: referenced by forks)");
+                }
+                println!(
+                    "gc scanned={} removed={} protected={} freed_bytes={} dry_run={}",
+                    report.scanned,
+                    report.removed.len(),
+                    report.protected.len(),
+                    report.freed_bytes,
+                    report.dry_run
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        CheckpointCommand::Stats { snapshot_dir, json } => {
+            let store = VmSnapshotStore::new(vm_snapshot_dir(snapshot_dir))?;
+            let stats = store.stats()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&stats)?);
+            } else {
+                println!(
+                    "snapshots={} total_bytes={} shared_payload_snapshots={} shared_payload_owners={}",
+                    stats.snapshots,
+                    stats.total_bytes,
+                    stats.shared_payload_snapshots,
+                    stats.shared_payload_owners,
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
 }
 
 #[cfg(test)]

@@ -20,6 +20,7 @@ moats:
       - "Mediated networking: egress proxy + ingress (src/netproxy.rs, ADR-018)"
       - "Signed execution templates (src/template.rs, ADR-020)"
       - "Execution receipts and audit chain (src/receipt.rs, src/audit.rs, ADR-017)"
+      - "VM checkpoint store: manifest pins, fork payload sharing, retention GC (src/vmsnap.rs, ADR-022)"
     implementation_status: "All components implemented and unit-tested (98 lib + 13 bin tests); live-VM verification gated on KVM/Linux CI runner"
     research_dependencies:
       - "docs/research/RESEARCH_AGENDA.md"
@@ -43,7 +44,7 @@ moats:
     remaining_risks:
       - "KVM/Linux CI blocked ~12h+ queue; live-VM correctness unproven"
       - "Mediated networking rootless path unverified on Linux"
-    next_milestone: "Execute firecracker-spike + linux-integration + isolation probes on KVM CI; publish first benchmark numbers"
+    next_milestone: "Execute firecracker-spike on KVM CI (validates checkpoint create/fork/restore against real Firecracker); publish first benchmark numbers"
 
   - id: "boxlet-moat-proprietary-resources"
     category: "proprietary_resources"
@@ -212,6 +213,7 @@ moats:
     competitive_hypothesis: "Firecracker-class density + snapshot reuse + OCI layer caching beats per-run container startup and cloud sandbox per-second pricing at scale."
     associated_capabilities:
       - "Snapshot create/restore + gcSnapshots SDK helper"
+      - "VM snapshot store stats + fork-aware GC (src/vmsnap.rs)"
       - "buildTemplateIndex for template resolution efficiency"
       - "OCI digest-pinned layer reuse"
     implementation_status: "Mechanisms implemented; no measurements on real hardware"

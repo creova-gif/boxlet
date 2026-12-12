@@ -4,6 +4,20 @@ All notable changes to **Boxlet** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+#### V11-M3 foundation — VM checkpoint store, fork GC, and Firecracker snapshot API (ADR-022)
+- **`boxlet checkpoint` subcommand group:** `create`/`fork`/`restore` drive a running Firecracker VMM over its `--api-sock` via the new attach-only `FirecrackerApiClient` (`PUT /snapshot/create`, `PUT /snapshot/load`); `list`/`gc`/`stats` operate on the local store without KVM.
+- **`src/vmsnap.rs` — `VmSnapshotStore`:** versioned `VmSnapshotManifest` pinning snapshot-format version, CPU template, kernel release, mem/vCPU, and tap/block/vsock plumbing; fork lineage (`parent_id`) with payload sharing (`payload_source`) until divergence; fail-closed `resolve_payload`.
+- **Fork-safe retention GC:** `checkpoint gc` evicts by TTL (global + per-class `--class-ttl`), count, and byte caps while protecting payload owners still referenced by live forks; `checkpoint stats` reports store bytes and sharing topology.
+- **Moat enforcement docs:** permanent moat policy in `AGENTS.md`/`CLAUDE.md`, `docs/MOAT.md`, `docs/strategy/moat_register.yaml` (7 moats, honest M0–M2 gates), research agenda, evaluation methodology, and defensibility roadmap.
+
+### Fixed
+
+- `cargo audit`: bumped `serde_json` to 1.0.157 for RUSTSEC-2026-0649/0650/0659 and yanked `serde` 1.0.229 → 1.0.230.
+
 ## [0.1.0] - 2026-11-26
 
 ### Added

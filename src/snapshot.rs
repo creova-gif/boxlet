@@ -893,7 +893,7 @@ struct GcCandidate {
     modified_ms: u64,
 }
 
-fn dir_size_bytes(root: &Path) -> std::io::Result<u64> {
+pub(crate) fn dir_size_bytes(root: &Path) -> std::io::Result<u64> {
     let mut total = 0u64;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {

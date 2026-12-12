@@ -38,6 +38,167 @@ pub struct FirecrackerProcess {
     api_sock: PathBuf,
 }
 
+/// Client for the Firecracker snapshot API (V11-M3).
+///
+/// Unlike [`FirecrackerProcess`], this attaches to an already-running VMM's
+/// `--api-sock` without owning the child process — used by `boxlet
+/// checkpoint` to drive snapshot create/load on live VMs.
+#[derive(Debug, Clone)]
+pub struct FirecrackerApiClient {
+    api_sock: PathBuf,
+}
+
+/// Snapshot type passed to `PUT /snapshot/create`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotType {
+    /// Full memory snapshot — self-contained payload.
+    Full,
+    /// Diff snapshot — shares parent memory via UFFD until written; only
+    /// valid on a VM previously restored from a snapshot.
+    Diff,
+}
+
+impl SnapshotType {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::Diff => "Diff",
+        }
+    }
+}
+
+impl FirecrackerApiClient {
+    /// Attaches to an existing Firecracker API socket, verifying it accepts
+    /// connections. Does not spawn or own a VMM process.
+    pub fn connect(api_sock: impl Into<PathBuf>) -> Result<Self> {
+        let api_sock = api_sock.into();
+        UnixStream::connect(&api_sock).map_err(|e| {
+            runtime(format!(
+                "cannot connect to firecracker API socket '{}': {e}",
+                api_sock.display()
+            ))
+        })?;
+        Ok(Self { api_sock })
+    }
+
+    /// Issues an HTTP request against the attached API socket.
+    pub fn api_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, String)> {
+        api_request_on(&self.api_sock, method, path, body)
+    }
+
+    /// `PUT` a JSON document; non-2xx is an error.
+    pub fn put(&self, path: &str, body: &Value) -> Result<()> {
+        let (status, resp) = self.api_request("PUT", path, Some(body))?;
+        if !(200..300).contains(&status) {
+            return Err(runtime(format!(
+                "firecracker PUT {path} failed: HTTP {status}: {resp}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// `GET` an API path; returns the body on 2xx.
+    pub fn get(&self, path: &str) -> Result<String> {
+        let (status, resp) = self.api_request("GET", path, None)?;
+        if !(200..300).contains(&status) {
+            return Err(runtime(format!(
+                "firecracker GET {path} failed: HTTP {status}: {resp}"
+            )));
+        }
+        Ok(resp)
+    }
+
+    /// `PUT /snapshot/create` — writes `mem`/`vmstate`/`snap` files under
+    /// `dir` using the standard [`crate::vmsnap`] file names.
+    pub fn create_snapshot(&self, snapshot_type: SnapshotType, dir: &Path) -> Result<()> {
+        self.put(
+            "/snapshot/create",
+            &serde_json::json!({
+                "snapshot_type": snapshot_type.as_str(),
+                "snapshot_path": dir.join(crate::vmsnap::SNAP_FILE_NAME),
+                "mem_file_path": dir.join(crate::vmsnap::MEM_FILE_NAME),
+                "vmstate_path": dir.join(crate::vmsnap::VMSTATE_FILE_NAME),
+            }),
+        )
+    }
+
+    /// `PUT /snapshot/load` — restores VM state from payload files. The
+    /// caller resolves paths via [`crate::vmsnap::VmSnapshotStore::resolve_payload`].
+    pub fn load_snapshot(
+        &self,
+        snapshot_path: &Path,
+        mem_file_path: &Path,
+        vmstate_path: &Path,
+        resume_vm: bool,
+    ) -> Result<()> {
+        self.put(
+            "/snapshot/load",
+            &serde_json::json!({
+                "snapshot_path": snapshot_path,
+                "mem_file_path": mem_file_path,
+                "vmstate_path": vmstate_path,
+                "resume_vm": resume_vm,
+                "enable_diff_snapshots": false,
+            }),
+        )
+    }
+}
+
+/// Shared HTTP/1.1-over-Unix-socket request path used by both the owning
+/// [`FirecrackerProcess`] and the attach-only [`FirecrackerApiClient`].
+fn api_request_on(
+    api_sock: &Path,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<(u16, String)> {
+    let mut stream = UnixStream::connect(api_sock).map_err(|e| {
+        runtime(format!(
+            "cannot connect to firecracker API socket '{}': {e}",
+            api_sock.display()
+        ))
+    })?;
+    stream
+        .set_read_timeout(Some(API_REQUEST_TIMEOUT))
+        .and_then(|_| stream.set_write_timeout(Some(API_REQUEST_TIMEOUT)))
+        .map_err(|e| runtime(format!("firecracker socket timeout setup failed: {e}")))?;
+
+    let payload = body.map(|v| v.to_string()).unwrap_or_default();
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| runtime(format!("firecracker API write failed: {e}")))?;
+
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| runtime(format!("firecracker API read failed: {e}")))?;
+    let text = String::from_utf8_lossy(&raw).into_owned();
+
+    let (head, resp_body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| runtime("malformed firecracker API response"))?;
+    let status_line = head.lines().next().unwrap_or_default();
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| {
+            runtime(format!(
+                "unparseable firecracker status line: {status_line}"
+            ))
+        })?;
+    Ok((status, resp_body.to_string()))
+}
+
 impl FirecrackerProcess {
     /// Spawns `firecracker` with `--api-sock <api_sock>` and waits for the
     /// API socket to become connectable.
@@ -116,46 +277,7 @@ impl FirecrackerProcess {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(u16, String)> {
-        let mut stream = UnixStream::connect(&self.api_sock).map_err(|e| {
-            runtime(format!(
-                "cannot connect to firecracker API socket '{}': {e}",
-                self.api_sock.display()
-            ))
-        })?;
-        stream
-            .set_read_timeout(Some(API_REQUEST_TIMEOUT))
-            .and_then(|_| stream.set_write_timeout(Some(API_REQUEST_TIMEOUT)))
-            .map_err(|e| runtime(format!("firecracker socket timeout setup failed: {e}")))?;
-
-        let payload = body.map(|v| v.to_string()).unwrap_or_default();
-        let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-            payload.len()
-        );
-        stream
-            .write_all(request.as_bytes())
-            .map_err(|e| runtime(format!("firecracker API write failed: {e}")))?;
-
-        let mut raw = Vec::new();
-        stream
-            .read_to_end(&mut raw)
-            .map_err(|e| runtime(format!("firecracker API read failed: {e}")))?;
-        let text = String::from_utf8_lossy(&raw).into_owned();
-
-        let (head, resp_body) = text
-            .split_once("\r\n\r\n")
-            .ok_or_else(|| runtime("malformed firecracker API response"))?;
-        let status_line = head.lines().next().unwrap_or_default();
-        let status: u16 = status_line
-            .split_whitespace()
-            .nth(1)
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| {
-                runtime(format!(
-                    "unparseable firecracker status line: {status_line}"
-                ))
-            })?;
-        Ok((status, resp_body.to_string()))
+        api_request_on(&self.api_sock, method, path, body)
     }
 
     /// `PUT` a JSON document to an API path; non-2xx is an error.
@@ -283,6 +405,42 @@ mod tests {
             .unwrap();
         let body = proc.get("/machine-config").unwrap_err();
         assert!(body.to_string().contains("HTTP 400"));
+    }
+
+    #[test]
+    fn api_client_snapshot_create_and_load_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sock_path, _server) = mock_server(dir.path());
+        let client = FirecrackerApiClient::connect(&sock_path).unwrap();
+
+        let snap_dir = dir.path().join("snap-1");
+        std::fs::create_dir_all(&snap_dir).unwrap();
+        client
+            .create_snapshot(SnapshotType::Full, &snap_dir)
+            .unwrap();
+        client
+            .load_snapshot(
+                &snap_dir.join("snap"),
+                &snap_dir.join("mem"),
+                &snap_dir.join("vmstate"),
+                true,
+            )
+            .unwrap();
+        client
+            .load_snapshot(
+                &snap_dir.join("snap"),
+                &snap_dir.join("mem"),
+                &snap_dir.join("vmstate"),
+                false,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn api_client_connect_rejects_missing_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = FirecrackerApiClient::connect(dir.path().join("nope.sock")).unwrap_err();
+        assert!(err.to_string().contains("cannot connect"));
     }
 
     #[test]
