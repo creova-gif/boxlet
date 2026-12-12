@@ -1,0 +1,238 @@
+# Living Moat Register — boxlet
+# Maturity Gates: M0 (Hypothesis) | M1 (Research) | M2 (Prototype) | M3 (Verified) | M4 (Commercial) | M5 (Compounding) | M6 (Durable)
+repo: "boxlet"
+product_name: "boxlet"
+license_model: "Apache-2.0 open-core (commercial surface TBD)"
+last_audited: "2026-12-12"
+summary: "OCI-compatible sandbox runtime: Firecracker microVMs, digest-pinned images, signed templates, mediated egress, execution receipts, Python/TypeScript SDKs."
+
+moats:
+  - id: "boxlet-moat-process-power"
+    category: "process_power"
+    priority: "primary"
+    maturity_gate: "M2"
+    strategic_objective: "Provide end-to-end verifiable isolation for untrusted OCI workloads: digest resolution, policy enforcement, microVM execution, mediated networking, and tamper-evident receipts in one deterministic pipeline."
+    competitive_hypothesis: "Generic container wrappers and cloud sandbox APIs cannot offer local-first, self-hosted, cryptographically verifiable per-run execution evidence without re-architecting."
+    associated_capabilities:
+      - "Firecracker microVM engine with OCI image support (src/microvm.rs, src/fc.rs, src/oci/)"
+      - "Digest-pinned image resolution, sha256 scheme (ADR-016)"
+      - "Policy engine and guest-agent contract (src/policy.rs, ADR-014)"
+      - "Mediated networking: egress proxy + ingress (src/netproxy.rs, ADR-018)"
+      - "Signed execution templates (src/template.rs, ADR-020)"
+      - "Execution receipts and audit chain (src/receipt.rs, src/audit.rs, ADR-017)"
+    implementation_status: "All components implemented and unit-tested (98 lib + 13 bin tests); live-VM verification gated on KVM/Linux CI runner"
+    research_dependencies:
+      - "docs/research/RESEARCH_AGENDA.md"
+    code_locations:
+      - "src/"
+      - "tests/fc_e2e.rs"
+      - "docs/adr/"
+    required_datasets:
+      - "Isolation probe corpus expansion from real-world edge cases"
+    ip_implications: "Apache-2.0 core; template signing formats and probe corpus are original assets"
+    commercial_value: "Verifiable isolation is the purchasing criterion for regulated/enterprise untrusted-code workloads"
+    evaluation_methodology: "Isolation probe suite pass rate + boot/restore latency + snapshot fidelity benchmarks vs. runc/containerd and cloud sandbox baselines"
+    benchmark_baseline: "runc/youki plain containers; cloud sandbox APIs (network-dependent)"
+    acceptance_threshold: "100% probe pass rate on KVM Linux; documented latency overhead vs. baseline; zero unlogged state mutations"
+    latest_verified_result: "Unit/integration tests green locally on macOS stubs; live Firecracker path unverified pending KVM runner (docs/unblock-runbook.md)"
+    evidence_references:
+      - "tests/"
+      - "docs/THREAT_MODEL.md"
+      - "docs/evaluation/EVALUATION_METHODOLOGY.md"
+      - "docs/unblock-runbook.md"
+    remaining_risks:
+      - "KVM/Linux CI blocked ~12h+ queue; live-VM correctness unproven"
+      - "Mediated networking rootless path unverified on Linux"
+    next_milestone: "Execute firecracker-spike + linux-integration + isolation probes on KVM CI; publish first benchmark numbers"
+
+  - id: "boxlet-moat-proprietary-resources"
+    category: "proprietary_resources"
+    priority: "secondary"
+    maturity_gate: "M1"
+    strategic_objective: "Build versioned, original assets: isolation probe corpus, signed template format/spec, receipt schema, and evaluation fixtures with provenance."
+    competitive_hypothesis: "A maintained corpus of real isolation edge cases and a signed-template ecosystem cannot be scraped from public sources; it accrues from deployments."
+    associated_capabilities:
+      - "Isolation probe suite (src/isolation.rs, ADR-019)"
+      - "Signed template spec + verification (ADR-020)"
+      - "Receipt/audit schema v2 (ADR-017)"
+      - "SDK parity helpers (composeTemplates, buildTemplateIndex, gcSnapshots)"
+    implementation_status: "Schemas and probe framework implemented; corpus is young"
+    research_dependencies:
+      - "docs/research/RESEARCH_AGENDA.md"
+    code_locations:
+      - "src/isolation.rs"
+      - "src/template.rs"
+      - "src/receipt.rs"
+      - "sdks/"
+    required_datasets:
+      - "Probe cases derived from CVEs, sandbox escapes, and customer edge cases (opt-in)"
+    ip_implications: "Original schemas/specs copyrightable; probe corpus is a trade-secret-adjacent asset if kept private, or a network-effect asset if shared"
+    commercial_value: "Template registry + verified probe results are sellable trust artifacts"
+    evaluation_methodology: "Probe corpus coverage vs. published VM-escape CVE classes; template adoption metrics"
+    benchmark_baseline: "Public CVE lists; no comparable signed-template ecosystem for OCI sandboxes"
+    acceptance_threshold: "Probe suite covers all known Firecracker/runc escape classes; >=N production-derived cases"
+    latest_verified_result: "Probe suite scaffolded; live execution pending KVM"
+    evidence_references:
+      - "docs/adr/019-isolation-probe-suite-and-reproducibility.md"
+      - "docs/adr/020-signed-execution-templates.md"
+    remaining_risks:
+      - "Corpus too small to be defensible today; needs real deployment feedback"
+      - "Template signing key management story undefined"
+    next_milestone: "Grow probe corpus; define template signing/rotation policy; first public template set"
+
+  - id: "boxlet-moat-switching-costs"
+    category: "switching_costs"
+    priority: "secondary"
+    maturity_gate: "M1"
+    strategic_objective: "Earn retention through template libraries, snapshot workflows, accumulated audit history, and SDK integrations — while keeping OCI-standard portability."
+    competitive_hypothesis: "Customers stay because their verified workflows, templates, and audit trails live in boxlet, not because their data is locked in."
+    associated_capabilities:
+      - "Snapshot create/restore + GC helpers in both SDKs"
+      - "Template compose/index helpers in both SDKs"
+      - "Append-only audit chain exportable as receipts"
+      - "OCI-standard image formats (portable by design)"
+    implementation_status: "Workflow features implemented; no customers yet"
+    research_dependencies: []
+    code_locations:
+      - "sdks/python/boxlet_client/verify.py"
+      - "sdks/typescript/index.js"
+      - "src/snapshot.rs"
+      - "src/template.rs"
+    required_datasets: []
+    ip_implications: "None — switching value comes from accumulated usage, not IP"
+    commercial_value: "Template/audit lock-in is the classic devtools retention engine"
+    evaluation_methodology: "Design-partner retention interviews; template reuse metrics"
+    benchmark_baseline: "N/A — qualitative"
+    acceptance_threshold: "Design partners report templates/audit history as reason to stay; export path verified"
+    latest_verified_result: "No customers; M1 hypothesis only"
+    evidence_references:
+      - "docs/MOAT.md"
+    remaining_risks:
+      - "Switching costs are weak until there is a template/audit ecosystem — do not over-invest before M4"
+    next_milestone: "First design partners; measure template reuse and audit-chain reliance"
+
+  - id: "boxlet-moat-counter-positioning"
+    category: "counter_positioning"
+    priority: "supporting"
+    maturity_gate: "M1"
+    strategic_objective: "Local-first, self-hostable, Apache-2.0 sandbox runtime with verifiable receipts — a posture cloud-only sandbox vendors cannot match without cannibalizing hosted economics."
+    competitive_hypothesis: "Regulated and sovereignty-sensitive buyers need on-prem verifiable isolation; hosted sandbox APIs (E2B, Modal, cloud run sandbox offerings) cannot offer it credibly."
+    associated_capabilities:
+      - "Fully local execution path (no required telemetry or cloud dependency)"
+      - "Self-hostable `boxlet serve` control API (ADR-015)"
+      - "Apache-2.0 license, documented ADRs, public threat model"
+    implementation_status: "Architecture supports it; unproven with buyers"
+    research_dependencies:
+      - "docs/research/RESEARCH_AGENDA.md"
+    code_locations:
+      - "src/serve.rs"
+      - "LICENSE"
+      - "docs/THREAT_MODEL.md"
+    required_datasets: []
+    ip_implications: "Open-core boundary decision pending; core must stay genuinely open"
+    commercial_value: "Sovereign/regulated deployments command premium pricing and longer contracts"
+    evaluation_methodology: "Design-partner interviews on data-residency requirements; win/loss vs. hosted sandbox vendors"
+    benchmark_baseline: "E2B, Modal, Fly Machines, cloud provider sandbox SKUs"
+    acceptance_threshold: ">=1 paid pilot citing self-hosting/verifiability as decision factor"
+    latest_verified_result: "No commercial validation (M1)"
+    evidence_references:
+      - "docs/unblock-runbook.md"
+    remaining_risks:
+      - "Hosted vendors could ship local agents; moat depends on receipts+templates, not locality alone"
+      - "Self-hosted ops burden may exceed buyer appetite"
+    next_milestone: "Document sovereign deployment guide; interview 3+ regulated-pipeline prospects"
+
+  - id: "boxlet-moat-brand-trust"
+    category: "brand_trust"
+    priority: "primary"
+    maturity_gate: "M2"
+    strategic_objective: "Make every security claim verifiable: STRIDE threat model, ADR-documented boundaries, reproducible probe suite, honest benchmarks, exportable receipts."
+    competitive_hypothesis: "Buyers of isolation infrastructure choose systems whose isolation claims can be re-run, not asserted."
+    associated_capabilities:
+      - "STRIDE threat model (docs/THREAT_MODEL.md)"
+      - "ADR series 014-021 documenting every security boundary"
+      - "`boxlet doctor` prerequisite checks incl. mediated_networking probe"
+      - "Reproducible isolation probe suite (ADR-019)"
+    implementation_status: "Documentation and test scaffolding complete; live verification pending KVM"
+    research_dependencies: []
+    code_locations:
+      - "docs/THREAT_MODEL.md"
+      - "SECURITY.md"
+      - "docs/adr/"
+      - "src/doctor.rs"
+    required_datasets: []
+    ip_implications: "Public trust artifacts (ADRs, threat model) are brand assets"
+    commercial_value: "Trust shortens security review — the #1 enterprise sales bottleneck for infra"
+    evaluation_methodology: "Automated invariant tests; third-party review; published benchmark methodology"
+    benchmark_baseline: "Unverified sandbox vendors with marketing-only isolation claims"
+    acceptance_threshold: "All critical/high STRIDE items covered by automated tests; probe results published"
+    latest_verified_result: "THREAT_MODEL + ADRs + doctor checks in place; no independent review yet"
+    evidence_references:
+      - "docs/THREAT_MODEL.md"
+      - "SECURITY.md"
+      - "TODOS.md"
+    remaining_risks:
+      - "No independent security review; claims are self-verified only"
+      - "KVM-gated verification blocks the strongest trust evidence"
+    next_milestone: "Run probe suite on KVM CI; commission or solicit external review of threat model"
+
+  - id: "boxlet-moat-network-effects"
+    category: "network_effects"
+    priority: "conditional"
+    maturity_gate: "M0"
+    strategic_objective: "Activate only if a signed-template ecosystem or shared probe corpus becomes genuinely multi-party."
+    competitive_hypothesis: "A template registry + shared escape corpus could create ecosystem lock-in, but only after critical mass of contributors."
+    associated_capabilities:
+      - "Signed template format designed for third-party publication (ADR-020)"
+      - "Probe corpus format designed for community contribution"
+    implementation_status: "Hypothesis only — no ecosystem exists"
+    research_dependencies:
+      - "docs/research/RESEARCH_AGENDA.md"
+    code_locations:
+      - "src/template.rs"
+      - "src/isolation.rs"
+    required_datasets: []
+    ip_implications: "Sharing the probe corpus trades secrecy for network effects — decide deliberately"
+    commercial_value: "Potential future registry revenue; premature now"
+    evaluation_methodology: "N/A until contributors exist"
+    benchmark_baseline: "N/A"
+    acceptance_threshold: "N/A — do not build marketplace features before demand is demonstrated"
+    latest_verified_result: "M0 — explicitly deferred"
+    evidence_references:
+      - "docs/MOAT.md"
+    remaining_risks:
+      - "Building marketplace/community features now would be premature complexity (directive §4)"
+    next_milestone: "Revisit after first design partners and public template usage data"
+
+  - id: "boxlet-moat-scale-economies"
+    category: "scale_economies"
+    priority: "supporting"
+    maturity_gate: "M1"
+    strategic_objective: "Lower cost per isolated run via microVM density, snapshot/restore speed, digest-layer caching, and snapshot GC."
+    competitive_hypothesis: "Firecracker-class density + snapshot reuse + OCI layer caching beats per-run container startup and cloud sandbox per-second pricing at scale."
+    associated_capabilities:
+      - "Snapshot create/restore + gcSnapshots SDK helper"
+      - "buildTemplateIndex for template resolution efficiency"
+      - "OCI digest-pinned layer reuse"
+    implementation_status: "Mechanisms implemented; no measurements on real hardware"
+    research_dependencies:
+      - "docs/research/RESEARCH_AGENDA.md"
+    code_locations:
+      - "src/snapshot.rs"
+      - "src/engine.rs"
+      - "src/image.rs"
+      - "src/bench.rs"
+    required_datasets: []
+    ip_implications: "None"
+    commercial_value: "Unit economics determine whether usage-based pricing is viable"
+    evaluation_methodology: "bench.rs harness: cold/warm boot, snapshot restore, concurrent density on KVM hardware"
+    benchmark_baseline: "runc container start; cloud sandbox cold-start times"
+    acceptance_threshold: "Published p50/p95 boot+restore numbers vs. baselines on identical hardware"
+    latest_verified_result: "bench harness exists; no KVM numbers yet"
+    evidence_references:
+      - "src/bench.rs"
+      - "docs/evaluation/EVALUATION_METHODOLOGY.md"
+    remaining_risks:
+      - "All performance claims blocked on the same KVM CI runner"
+      - "Snapshot memory overhead may erode density advantages"
+    next_milestone: "Run bench suite on KVM CI; publish first numbers with methodology"
