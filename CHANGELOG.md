@@ -20,6 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`src/replay.rs`:** portable report builder + `normalize_stream` tolerance engine; 9 unit tests covering byte-exact, divergence, semantic match/mismatch, inconclusive, and schema rejection.
 - **Dev-experience fix:** `.cargo/config.toml` raises `RUST_MIN_STACK` to 64 MiB — debug-build clap command-tree construction overflows the default 2 MiB test-thread stack.
 
+#### V11-M3 — `boxlet snapshot-log` git-like snapshot history
+- **`boxlet snapshot-log --dir <base>`:** lists every snapshot directory newest-first (directory mtime + id ordering, same as `snapshot-gc`) with manifest entry counts and per-snapshot `FsDiff` (`+added ~modified -deleted`) against the chronologically previous snapshot; `--json` emits the `SnapshotLogReport`. Per-directory read errors are reported inline rather than aborting the listing.
+
 ### Fixed
 
 - `cargo audit`: bumped `serde_json` to 1.0.157 for RUSTSEC-2026-0649/0650/0659 and yanked `serde` 1.0.229 → 1.0.230.

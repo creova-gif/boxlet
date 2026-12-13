@@ -1037,6 +1037,140 @@ pub fn gc_snapshots(base: &Path, opts: &GcOptions) -> Result<GcReport> {
     Ok(report)
 }
 
+// ---------------------------------------------------------------------------
+// Git-like snapshot log (V11-M3)
+// ---------------------------------------------------------------------------
+
+/// One row in a [`SnapshotLogReport`].
+#[derive(Debug, Clone, Serialize)]
+pub struct SnapshotLogEntry {
+    /// Snapshot directory name.
+    pub id: String,
+    /// Absolute path to the snapshot directory.
+    pub path: PathBuf,
+    /// Number of entries in the captured [`TreeManifest`] (`0` on read error).
+    pub entries: usize,
+    /// Directory mtime in unix milliseconds (best-effort chronology).
+    pub modified_ms: u64,
+    /// [`FsDiff`] versus the chronologically previous snapshot in the store
+    /// (`None` for the oldest snapshot or when the previous manifest could
+    /// not be captured).
+    pub diff_from_previous: Option<FsDiff>,
+    /// Non-fatal error encountered while reading this snapshot.
+    pub error: Option<String>,
+}
+
+/// Git-like log over the filesystem-snapshot store.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SnapshotLogReport {
+    /// Base directory that was scanned.
+    pub base: PathBuf,
+    /// Snapshots ordered newest-first (reverse chronological by
+    /// `(mtime, id)`); `diff_from_previous` still refers to the
+    /// chronologically previous snapshot.
+    pub snapshots: Vec<SnapshotLogEntry>,
+    /// Directory-level enumeration errors (non-fatal).
+    pub errors: Vec<String>,
+}
+
+/// Lists every snapshot directory under `base` newest-first with manifest
+/// entry counts and per-snapshot diffs against the chronologically previous
+/// snapshot.
+///
+/// Chronology is best-effort: snapshots carry no parent/lineage metadata on
+/// disk, so ordering uses directory mtime then id (same ordering as
+/// [`gc_snapshots`]). A snapshot created by copying an older tree will diff
+/// against whatever precedes it in that order, not necessarily its logical
+/// parent.
+pub fn snapshot_log(base: &Path) -> Result<SnapshotLogReport> {
+    if !base.is_dir() {
+        return Err(BoxletError::StateStore {
+            path: base.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "snapshot base directory does not exist",
+            ),
+        });
+    }
+
+    struct Raw {
+        id: String,
+        path: PathBuf,
+        modified_ms: u64,
+    }
+
+    let mut raw: Vec<Raw> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    for entry in fs::read_dir(base).map_err(|source| BoxletError::StateStore {
+        path: base.to_path_buf(),
+        source,
+    })? {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                errors.push(format!("read_dir entry: {e}"));
+                continue;
+            }
+        };
+        let Ok(ft) = entry.file_type() else {
+            errors.push(format!("file_type {}: failed", entry.path().display()));
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        raw.push(Raw {
+            id: entry.file_name().to_string_lossy().into_owned(),
+            path: entry.path(),
+            modified_ms: entry.metadata().map(|m| modified_ms(&m)).unwrap_or(0),
+        });
+    }
+    raw.sort_by(|a, b| {
+        a.modified_ms
+            .cmp(&b.modified_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    // Capture manifests chronologically so each diff is vs. the previous.
+    let mut entries_out: Vec<SnapshotLogEntry> = Vec::with_capacity(raw.len());
+    let mut prev_manifest: Option<TreeManifest> = None;
+    for snap in &raw {
+        match TreeManifest::capture(&snap.path) {
+            Ok(manifest) => {
+                let diff = prev_manifest.as_ref().map(|prev| prev.diff(&manifest));
+                entries_out.push(SnapshotLogEntry {
+                    id: snap.id.clone(),
+                    path: snap.path.clone(),
+                    entries: manifest.entries.len(),
+                    modified_ms: snap.modified_ms,
+                    diff_from_previous: diff,
+                    error: None,
+                });
+                prev_manifest = Some(manifest);
+            }
+            Err(e) => {
+                entries_out.push(SnapshotLogEntry {
+                    id: snap.id.clone(),
+                    path: snap.path.clone(),
+                    entries: 0,
+                    modified_ms: snap.modified_ms,
+                    diff_from_previous: None,
+                    error: Some(e.to_string()),
+                });
+                // Keep prev_manifest: a broken snapshot should not reset the
+                // diff baseline for its successor.
+            }
+        }
+    }
+
+    entries_out.reverse();
+    Ok(SnapshotLogReport {
+        base: base.to_path_buf(),
+        snapshots: entries_out,
+        errors,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1475,6 +1609,41 @@ mod tests {
         assert!(base.join("small").exists());
 
         assert!(gc_snapshots(&tmp.path().join("nonexistent"), &GcOptions::default()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_log_lists_newest_first_with_diffs() -> Result<()> {
+        let tmp = make_tempdir()?;
+        let base = tmp.path().join("snapshots");
+        fs::create_dir_all(&base).map_err(|source| BoxletError::StateStore {
+            path: base.clone(),
+            source,
+        })?;
+        make_snapshot_dir(&base, "snap-a", b"alpha")?;
+        make_snapshot_dir(&base, "snap-b", b"beta")?;
+        // Non-directory entries are ignored.
+        fs::write(base.join("not-a-snapshot"), b"x").map_err(|source| BoxletError::StateStore {
+            path: base.clone(),
+            source,
+        })?;
+
+        let report = snapshot_log(&base)?;
+        assert_eq!(report.snapshots.len(), 2);
+        // Newest-first: snap-b precedes snap-a (mtime tie → id order, reversed).
+        assert_eq!(report.snapshots[0].id, "snap-b");
+        assert_eq!(report.snapshots[1].id, "snap-a");
+        // The oldest snapshot has no predecessor diff.
+        assert!(report.snapshots[1].diff_from_previous.is_none());
+        // snap-b diffs against snap-a: payload.bin modified.
+        let diff = report.snapshots[0]
+            .diff_from_previous
+            .as_ref()
+            .expect("snap-b should diff against snap-a");
+        assert_eq!(diff.modified, vec![PathBuf::from("payload.bin")]);
+        assert!(report.errors.is_empty());
+
+        assert!(snapshot_log(&tmp.path().join("missing")).is_err());
         Ok(())
     }
 }

@@ -17,7 +17,7 @@ use boxlet::error::{BoxletError, Result};
 use boxlet::oci::state::DEFAULT_STATE_ROOT;
 #[cfg(target_os = "linux")]
 use boxlet::policy::{merge_policies, ExecutionPolicy, IoMaxRule, NetworkMode};
-use boxlet::snapshot::{gc_snapshots, GcOptions, TreeManifest, WorkspaceSnapshot};
+use boxlet::snapshot::{gc_snapshots, snapshot_log, GcOptions, TreeManifest, WorkspaceSnapshot};
 use boxlet::vmsnap::{VmGcOptions, VmSnapshotManifest, VmSnapshotStore};
 #[cfg(unix)]
 use boxlet::{boxlet_home, FirecrackerApiClient, SnapshotType};
@@ -567,6 +567,16 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// List snapshots under a base directory as a git-like log, newest-first,
+    /// with per-snapshot diffs against the chronologically previous snapshot.
+    SnapshotLog {
+        /// Base directory containing `<id>` snapshot directories.
+        #[arg(long)]
+        dir: PathBuf,
+        /// Emit the `SnapshotLogReport` as JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Fan out N isolated sandbox branches in parallel from a base OCI bundle and collect diffs.
     BranchRun {
         /// Shell command (`sh -c <CMD>`) to execute in each parallel branch (repeatable).
@@ -1035,6 +1045,39 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                     report.freed_bytes,
                     report.dry_run
                 );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::SnapshotLog { dir, json } => {
+            let report = snapshot_log(&dir)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                for snap in &report.snapshots {
+                    let diff = snap.diff_from_previous.as_ref();
+                    let changes = diff
+                        .map(|d| {
+                            format!(
+                                "+{} ~{} -{}",
+                                d.added.len(),
+                                d.modified.len(),
+                                d.deleted.len()
+                            )
+                        })
+                        .unwrap_or_else(|| "(root)".to_string());
+                    let err = snap
+                        .error
+                        .as_ref()
+                        .map(|e| format!(" error={e}"))
+                        .unwrap_or_default();
+                    println!(
+                        "{} entries={} mtime_ms={} {}{}",
+                        snap.id, snap.entries, snap.modified_ms, changes, err
+                    );
+                }
+                if report.snapshots.is_empty() {
+                    println!("(no snapshots under {})", dir.display());
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -2226,6 +2269,7 @@ fn dispatch_platform(
         Commands::Checkpoint { command } => dispatch_checkpoint(command),
         Commands::Snapshot { .. }
         | Commands::SnapshotGc { .. }
+        | Commands::SnapshotLog { .. }
         | Commands::Diff { .. }
         | Commands::Restore { .. }
         | Commands::InitBundle { .. }
