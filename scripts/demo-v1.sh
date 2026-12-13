@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Boxlet V1–V11 End-to-End 30-Check Verification & Demo Suite
+# Boxlet V1–V11 End-to-End 31-Check Verification & Demo Suite
 # Runs on any privileged Linux 5.15+ host with unified cgroup v2 and busybox-static.
 set -euo pipefail
 
@@ -31,7 +31,7 @@ AUDIT_LOG="$WORK_DIR/audit.jsonl"
 STATE_ROOT="$WORK_DIR/state"
 
 cleanup() {
-  for id in ci-check-1 ci-check-2 ci-check-3 ci-check-4 ci-check-5 ci-check-6 ci-oci-lifecycle-1 ci-check-11 ci-check-12 ci-list-1 ci-list-2 eval-cand-tamper eval-cand-fail eval-cand-clean demo-candidate-1 demo-candidate-2 demo-candidate-3; do
+  for id in ci-check-1 ci-check-2 ci-check-3 ci-check-4 ci-check-5 ci-check-6 ci-oci-lifecycle-1 ci-check-11 ci-check-12 ci-list-1 ci-list-2 eval-cand-tamper eval-cand-fail eval-cand-clean demo-candidate-1 demo-candidate-2 demo-candidate-3 ci-replay-1; do
     if [[ -d "$CGROUP_PARENT/$id" ]]; then
       echo 1 | sudo tee "$CGROUP_PARENT/$id/cgroup.kill" >/dev/null 2>&1 || true
       sudo rmdir "$CGROUP_PARENT/$id" >/dev/null 2>&1 || true
@@ -1091,7 +1091,7 @@ PY
 # ------------------------------------------------------------------------------
 # Check 29: V11-M3 Demo Arc (snapshot -> race -> diff -> promote -> verify)
 # ------------------------------------------------------------------------------
-echo "==> [Check 29] [29/29] V11-M3 Demo Arc (boxlet demo)"
+echo "==> [Check 29] [29/31] V11-M3 Demo Arc (boxlet demo)"
 sudo "$BOXLET_BIN" \
   --root "$STATE_ROOT" \
   --cgroup-parent "$CGROUP_PARENT" \
@@ -1120,7 +1120,7 @@ PY
 # ------------------------------------------------------------------------------
 # Check 30: V11-M3 Agent Session save -> resume round-trip with resume class
 # ------------------------------------------------------------------------------
-echo "==> [Check 30] [30/30] Agent Session save -> resume (boxlet session)"
+echo "==> [Check 30] [30/31] Agent Session save -> resume (boxlet session)"
 SESSION_STORE="$WORK_DIR/sessions"
 sudo "$BOXLET_BIN" session create ci-session-1 "$BUNDLE_DIR" --name ci --store "$SESSION_STORE" --json > "$WORK_DIR/check30-create.json"
 sudo "$BOXLET_BIN" \
@@ -1157,4 +1157,41 @@ assert show["steps"][0]["command"] == ["/bin/sh", "-c", "echo step-one > /sess-m
 print(f"    session round-trip verified: steps={len(show['steps'])}, resume_class={resume['resume']['resume_class']}")
 PY
 
-echo "==> ALL 30/30 BOXLET V1-V11 CHECKS PASSED"
+# ------------------------------------------------------------------------------
+# Check 31: V11-M3 Receipt Replay — deterministic re-execution + semantic diff
+# ------------------------------------------------------------------------------
+echo "==> [Check 31] [31/31] Receipt Replay (boxlet replay)"
+sudo "$BOXLET_BIN" \
+  --root "$STATE_ROOT" \
+  --cgroup-parent "$CGROUP_PARENT" \
+  run \
+  --id ci-replay-1 \
+  --cmd "echo replay-ok > /tmp/replay-marker && cat /tmp/replay-marker" \
+  --json "$BUNDLE_DIR" > "$WORK_DIR/check31-run.json"
+
+# The newest receipt under <root>/receipts belongs to the run above.
+RECEIPT_PATH="$(sudo ls -t "$STATE_ROOT"/receipts/*.json | head -1)"
+if [[ -z "$RECEIPT_PATH" ]]; then
+  echo "error: no receipt emitted under $STATE_ROOT/receipts" >&2
+  exit 1
+fi
+
+sudo "$BOXLET_BIN" \
+  --root "$STATE_ROOT" \
+  --cgroup-parent "$CGROUP_PARENT" \
+  replay "$RECEIPT_PATH" "$BUNDLE_DIR" --json > "$WORK_DIR/check31-replay.json"
+
+python3 - "$WORK_DIR/check31-replay.json" <<'PY'
+import json, sys
+
+with open(sys.argv[1]) as f:
+    report = json.load(f)
+
+assert report["schema"] == "boxlet-replay/v1", f"unexpected schema: {report.get('schema')}"
+assert report["verdict"] in ("byte_exact", "semantic_match"), (
+    f"replay verdict not a pass: {report.get('verdict')}"
+)
+print(f"    replay verified: verdict={report['verdict']}, receipt={report.get('receipt_id')}")
+PY
+
+echo "==> ALL 31/31 BOXLET V1-V11 CHECKS PASSED"
