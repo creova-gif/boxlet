@@ -31,7 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 #### V11-M3 — `boxlet demo` acceptance arc
 - **`boxlet demo <bundle>`:** one-command cinematic arc over the namespace backend — snapshot the workspace → race candidate branches in isolation (`run_branches_with_promotion`) → per-candidate `FsDiff` → promote the first passing candidate → verify (marker present, content match, post-promote diff equals promoted diff). Emits a `boxlet-demo/v1` `DemoReport`; exit 0 only when every applicable check passes.
 - **Built-in 3-candidate arc:** one clean winner (`alpha`), one failing candidate (`exit 1`), one alternate passer that must not win — proving first-passing promotion order. `--candidate <CMD>` (repeatable) and `--marker <PATH>` override for custom arcs; custom candidates record `marker_content_matches: null` (unverifiable, not a failure).
-- **CI gate:** `scripts/demo-v1.sh` gains Check 29 running `boxlet demo --json` on the privileged Linux suite (now 29 checks).
+- **CI gate:** `scripts/demo-v1.sh` gains Check 29 (`boxlet demo --json`) and Check 30 (`boxlet session` create → run → resume round-trip asserting `fs_snapshot_restart` resume class) on the privileged Linux suite (now 30 checks).
 
 ### Fixed
 

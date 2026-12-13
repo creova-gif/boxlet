@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Boxlet V1–V10 End-to-End 28-Check Verification & Demo Suite
+# Boxlet V1–V11 End-to-End 30-Check Verification & Demo Suite
 # Runs on any privileged Linux 5.15+ host with unified cgroup v2 and busybox-static.
 set -euo pipefail
 
@@ -1117,4 +1117,44 @@ assert len(passed) == 2, f"expected 2 passing candidates, got {len(passed)}"
 print(f"    demo arc verified: promoted={data['promoted_branch_id']}, verify.ok={data['verify']['ok']}")
 PY
 
-echo "==> ALL 29/29 BOXLET V1+V2+V3+V4+V5+V6+V7+V8+V9+V10+V11-M3 CHECKS PASSED"
+# ------------------------------------------------------------------------------
+# Check 30: V11-M3 Agent Session save -> resume round-trip with resume class
+# ------------------------------------------------------------------------------
+echo "==> [Check 30] [30/30] Agent Session save -> resume (boxlet session)"
+SESSION_STORE="$WORK_DIR/sessions"
+sudo "$BOXLET_BIN" session create ci-session-1 "$BUNDLE_DIR" --name ci --store "$SESSION_STORE" --json > "$WORK_DIR/check30-create.json"
+sudo "$BOXLET_BIN" \
+  --root "$STATE_ROOT" \
+  --cgroup-parent "$CGROUP_PARENT" \
+  session run ci-session-1 \
+  --cmd "echo step-one > /sess-marker.txt && cat /sess-marker.txt" \
+  --store "$SESSION_STORE" \
+  --json > "$WORK_DIR/check30-run.json"
+sudo "$BOXLET_BIN" \
+  --root "$STATE_ROOT" \
+  --cgroup-parent "$CGROUP_PARENT" \
+  session resume ci-session-1 \
+  --store "$SESSION_STORE" \
+  --json > "$WORK_DIR/check30-resume.json"
+sudo "$BOXLET_BIN" session show ci-session-1 --store "$SESSION_STORE" --json > "$WORK_DIR/check30-show.json"
+
+python3 - "$WORK_DIR/check30-run.json" "$WORK_DIR/check30-resume.json" "$WORK_DIR/check30-show.json" <<'PY'
+import json, sys
+
+with open(sys.argv[1]) as f:
+    run = json.load(f)
+with open(sys.argv[2]) as f:
+    resume = json.load(f)
+with open(sys.argv[3]) as f:
+    show = json.load(f)
+
+assert run["step"]["resume_class"] == "fs_snapshot_restart", run["step"]
+assert run["step"]["fs_snapshot_id"], "run step missing fs snapshot"
+assert resume["resume"]["resume_class"] == "fs_snapshot_restart", resume.get("resume")
+assert resume["step"]["resume_class"] == "fs_snapshot_restart", resume["step"]
+assert len(show["steps"]) == 2, f"expected 2 steps, got {len(show['steps'])}"
+assert show["steps"][0]["command"] == ["/bin/sh", "-c", "echo step-one > /sess-marker.txt && cat /sess-marker.txt"]
+print(f"    session round-trip verified: steps={len(show['steps'])}, resume_class={resume['resume']['resume_class']}")
+PY
+
+echo "==> ALL 30/30 BOXLET V1-V11 CHECKS PASSED"
