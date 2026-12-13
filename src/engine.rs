@@ -214,6 +214,11 @@ impl<B: RuntimeBackend> Engine<B> {
         self
     }
 
+    /// Returns the backend identity string recorded in receipts and reports.
+    pub fn backend_name(&self) -> &'static str {
+        self.backend.backend_name()
+    }
+
     fn preflight_audit(&self) -> Result<()> {
         if let Some(ref logger) = self.audit_logger {
             logger.preflight()?;

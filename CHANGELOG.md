@@ -14,6 +14,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Fork-safe retention GC:** `checkpoint gc` evicts by TTL (global + per-class `--class-ttl`), count, and byte caps while protecting payload owners still referenced by live forks; `checkpoint stats` reports store bytes and sharing topology.
 - **Moat enforcement docs:** permanent moat policy in `AGENTS.md`/`CLAUDE.md`, `docs/MOAT.md`, `docs/strategy/moat_register.yaml` (7 moats, honest M0–M2 gates), research agenda, evaluation methodology, and defensibility roadmap.
 
+#### V11-M3 — `boxlet replay` receipt re-execution and semantic diff
+- **`boxlet replay <receipt.json>`:** re-executes a `boxlet-receipt/v1` run's pinned bundle under caller-supplied policy flags (same flag surface as `run`, including `--template`), recomputes every content binding (`image`/`input`/`policy`/`spec` digests), and emits a `boxlet-replay/v1` report.
+- **Honest verdicts, never a false pass:** `byte_exact`, `semantic_match` (only with `--semantic` tolerances plus `--stdout-file`/`--stderr-file` original bytes), `inconclusive` (undecidable checks, e.g. output digest mismatch without original bytes, cross-backend replay, duration outside `--duration-tolerance-ms`), or `diverged`. Exit codes: 0 match, 1 diverged, 2 inconclusive.
+- **`src/replay.rs`:** portable report builder + `normalize_stream` tolerance engine; 9 unit tests covering byte-exact, divergence, semantic match/mismatch, inconclusive, and schema rejection.
+- **Dev-experience fix:** `.cargo/config.toml` raises `RUST_MIN_STACK` to 64 MiB — debug-build clap command-tree construction overflows the default 2 MiB test-thread stack.
+
 ### Fixed
 
 - `cargo audit`: bumped `serde_json` to 1.0.157 for RUSTSEC-2026-0649/0650/0659 and yanked `serde` 1.0.229 → 1.0.230.

@@ -20,6 +20,7 @@ pub mod policy;
 pub mod receipt;
 #[cfg(feature = "pull")]
 pub mod registry;
+pub mod replay;
 pub mod rootfsimg;
 #[cfg(unix)]
 pub mod serve;
@@ -68,6 +69,13 @@ pub use receipt::{
 };
 #[cfg(feature = "pull")]
 pub use registry::{parse_image_ref, pull_image, ImageRef, PullReport};
+pub use replay::{
+    build_report as build_replay_report, explain_report as explain_replay_report,
+    image_digest as replay_image_digest, input_digest as replay_input_digest,
+    normalize_stream as replay_normalize_stream, policy_digest as replay_policy_digest,
+    spec_digest as replay_spec_digest, CheckStatus, ReplayCheck, ReplayInputs, ReplayReport,
+    ReplayTolerance, ReplayVerdict, RerunSummary, REPLAY_SCHEMA,
+};
 pub use rootfsimg::{build_ext4_image, inject_guest_agent, prepare_guest_rootfs};
 #[cfg(unix)]
 pub use serve::{default_socket_path, run_serve, ServeConfig, ServeState};

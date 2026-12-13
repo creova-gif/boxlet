@@ -1,0 +1,9 @@
+# Development-only cargo configuration.
+#
+# `clap`'s derived parser builds the full command tree recursively; in debug
+# builds the `boxlet` CLI (many subcommands and flags) needs more than the
+# default test-thread stack. Raise the floor for spawned threads so `cargo
+# test` is deterministic on every platform. This does not affect release
+# binaries' runtime behavior.
+[env]
+RUST_MIN_STACK = "67108864"

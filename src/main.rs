@@ -408,6 +408,89 @@ enum Commands {
         /// Path to the OCI bundle directory containing `config.json`.
         bundle: PathBuf,
     },
+    /// Re-execute a `boxlet-receipt/v1` run and diff the outcome against its
+    /// pinned bindings, emitting a `boxlet-replay/v1` report (V11-M3).
+    /// Pass the same policy flags used for the original run; supply
+    /// `--stdout-file`/`--stderr-file` with the original captured streams to
+    /// enable semantic (tolerance-based) output comparison.
+    Replay {
+        /// Path to the receipt JSON file.
+        receipt: PathBuf,
+        /// Optional container ID for the re-execution (auto-generated if omitted).
+        #[arg(long)]
+        id: Option<String>,
+        /// Hard cgroup v2 memory limit (e.g. 128m, 1g, 65536).
+        #[arg(long)]
+        memory: Option<String>,
+        /// CPU limit in cores (e.g. 0.5, 2.0).
+        #[arg(long)]
+        cpus: Option<f64>,
+        /// Maximum number of processes/threads (`pids.max`).
+        #[arg(long)]
+        pids: Option<i64>,
+        /// Per-device cgroup v2 io.max limit (e.g. "8:0 rbps=10485760 wbps=5242880", repeatable).
+        #[arg(long = "io-max")]
+        io_max: Vec<String>,
+        /// Maximum open file descriptors (`RLIMIT_NOFILE`) inside the container.
+        #[arg(long)]
+        nofile: Option<u64>,
+        /// Bind-mount a host path into the container (`<src>:<dst>[:ro|rw]`, repeatable; defaults to `:ro`).
+        #[arg(long = "mount")]
+        mounts: Vec<String>,
+        /// Mount an ephemeral size-bounded tmpfs inside the container (`<dst>[:size=64m,mode=1777,noexec|exec]`, repeatable).
+        #[arg(long = "tmpfs")]
+        tmpfs_mounts: Vec<String>,
+        /// Override container entrypoint with `/bin/sh -c <CMD>`.
+        #[arg(long)]
+        cmd: Option<String>,
+        /// Set or override an environment variable (`KEY=VALUE`, repeatable).
+        #[arg(short = 'e', long = "env")]
+        envs: Vec<String>,
+        /// Override the working directory inside the container (must start with `/`).
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Path to a custom OCI LinuxSeccomp JSON profile file.
+        #[arg(long)]
+        seccomp_profile: Option<PathBuf>,
+        /// Network isolation mode (`none`, `host`, or `mediated`).
+        #[arg(long)]
+        network: Option<String>,
+        /// Allowed egress domain suffix (repeatable; requires `--network mediated`).
+        #[arg(long = "allow-domain")]
+        allow_domains: Vec<String>,
+        /// Allowed egress endpoint `IP:port[:tcp|udp|both]` (repeatable; requires `--network mediated`).
+        #[arg(long = "allow-endpoint")]
+        allow_endpoints: Vec<String>,
+        /// Path to a full `EgressPolicy` JSON file (credentials, ingress; ADR-018).
+        #[arg(long = "egress-policy")]
+        egress_policy: Option<PathBuf>,
+        /// Maximum execution timeout in seconds.
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Maximum bytes captured per stream (`stdout` and `stderr`).
+        #[arg(long)]
+        max_output_bytes: Option<usize>,
+        /// Verify-then-run a `boxlet-template/v1` file (ADR-020); same semantics as `run --template`.
+        #[arg(long)]
+        template: Option<PathBuf>,
+        /// Path to the OCI bundle directory containing `config.json`.
+        bundle: PathBuf,
+        /// Original captured stdout bytes from the receipted run (enables semantic diff).
+        #[arg(long)]
+        stdout_file: Option<PathBuf>,
+        /// Original captured stderr bytes from the receipted run (enables semantic diff).
+        #[arg(long)]
+        stderr_file: Option<PathBuf>,
+        /// Enable stream tolerances: normalize line endings and trim trailing whitespace.
+        #[arg(long)]
+        semantic: bool,
+        /// Allowed absolute difference in `duration_ms` between receipt and rerun.
+        #[arg(long)]
+        duration_tolerance_ms: Option<u64>,
+        /// Emit the full `boxlet-replay/v1` report as JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Create an immutable workspace snapshot and capture its deterministic `TreeManifest`.
     Snapshot {
         /// Path to the source rootfs directory to checkpoint.
@@ -1786,6 +1869,134 @@ fn dispatch_platform(
                 Ok(ExitCode::from(exit_val))
             } else {
                 Ok(ExitCode::FAILURE)
+            }
+        }
+        Commands::Replay {
+            receipt,
+            id,
+            memory,
+            cpus,
+            pids,
+            io_max,
+            nofile,
+            mounts,
+            tmpfs_mounts,
+            cmd,
+            envs,
+            cwd,
+            seccomp_profile,
+            network,
+            allow_domains,
+            allow_endpoints,
+            egress_policy,
+            timeout,
+            max_output_bytes,
+            template,
+            bundle,
+            stdout_file,
+            stderr_file,
+            semantic,
+            duration_tolerance_ms,
+            json,
+        } => {
+            let receipt_doc = boxlet::receipt::read_receipt(&receipt)?;
+            let container_id = id.unwrap_or_else(generate_container_id);
+            let mut policy = build_execution_policy(
+                memory.as_deref(),
+                cpus,
+                pids,
+                &io_max,
+                nofile,
+                &mounts,
+                &tmpfs_mounts,
+                cmd,
+                envs,
+                cwd,
+                seccomp_profile.as_deref(),
+                network.as_deref(),
+                &allow_domains,
+                &allow_endpoints,
+                egress_policy.as_deref(),
+                timeout,
+                max_output_bytes,
+            )?;
+
+            if let Some(template_path) = template {
+                let tpl = boxlet::template::read_template(&template_path)?;
+                let report = boxlet::template::verify_template(&tpl, Some(&bundle), None);
+                if !report.valid {
+                    let failures: Vec<String> = report
+                        .checks
+                        .iter()
+                        .filter(|(_, ok, _)| !ok)
+                        .map(|(name, _, detail)| format!("{name}: {detail}"))
+                        .collect();
+                    return Err(BoxletError::InvalidPolicy {
+                        reason: format!(
+                            "template '{}' failed verification: {}",
+                            template_path.display(),
+                            failures.join("; ")
+                        ),
+                    });
+                }
+                if tpl.signature.is_none() {
+                    eprintln!(
+                        "warning: template '{}' is unsigned — integrity unverified",
+                        template_path.display()
+                    );
+                }
+                if let Some(tpl_policy) = tpl.policy {
+                    policy = merge_template_policy(policy, tpl_policy);
+                    policy.validate()?;
+                }
+            }
+
+            let result = engine.run(&container_id, &bundle, &policy)?;
+            let base_spec = boxlet::oci::load_bundle_spec(&bundle)?;
+            let resolved = boxlet::policy::merge_policy_with_spec(&base_spec, &policy)?;
+
+            let read_optional = |path: &Option<PathBuf>| -> Result<Option<Vec<u8>>> {
+                path.as_ref()
+                    .map(|p| {
+                        std::fs::read(p).map_err(|source| BoxletError::StateStore {
+                            path: p.clone(),
+                            source,
+                        })
+                    })
+                    .transpose()
+            };
+            let original_stdout = read_optional(&stdout_file)?;
+            let original_stderr = read_optional(&stderr_file)?;
+
+            let tolerance = boxlet::ReplayTolerance {
+                normalize_line_endings: semantic,
+                trim_trailing_whitespace: semantic,
+                duration_tolerance_ms,
+            };
+            let report = boxlet::build_replay_report(boxlet::ReplayInputs {
+                receipt: &receipt_doc,
+                bundle: &bundle,
+                resolved: &resolved,
+                policy: &policy,
+                result: &result,
+                backend: engine.backend_name(),
+                original_stdout: original_stdout.as_deref(),
+                original_stderr: original_stderr.as_deref(),
+                tolerance,
+            })?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", boxlet::explain_replay_report(&report));
+            }
+
+            match report.verdict {
+                boxlet::ReplayVerdict::ByteExact | boxlet::ReplayVerdict::SemanticMatch => {
+                    Ok(ExitCode::SUCCESS)
+                }
+                boxlet::ReplayVerdict::Diverged => Ok(ExitCode::FAILURE),
+                boxlet::ReplayVerdict::Inconclusive => Ok(ExitCode::from(2)),
             }
         }
         Commands::BranchRun {

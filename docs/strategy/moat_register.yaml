@@ -3,7 +3,7 @@
 repo: "boxlet"
 product_name: "boxlet"
 license_model: "Apache-2.0 open-core (commercial surface TBD)"
-last_audited: "2026-12-12"
+last_audited: "2026-12-13"
 summary: "OCI-compatible sandbox runtime: Firecracker microVMs, digest-pinned images, signed templates, mediated egress, execution receipts, Python/TypeScript SDKs."
 
 moats:
@@ -21,7 +21,8 @@ moats:
       - "Signed execution templates (src/template.rs, ADR-020)"
       - "Execution receipts and audit chain (src/receipt.rs, src/audit.rs, ADR-017)"
       - "VM checkpoint store: manifest pins, fork payload sharing, retention GC (src/vmsnap.rs, ADR-022)"
-    implementation_status: "All components implemented and unit-tested (98 lib + 13 bin tests); live-VM verification gated on KVM/Linux CI runner"
+      - "Receipt replay: deterministic re-execution + semantic diff reports (src/replay.rs, `boxlet replay`)"
+    implementation_status: "All components implemented and unit-tested (116 lib + 13 bin tests); live-VM verification gated on KVM/Linux CI runner"
     research_dependencies:
       - "docs/research/RESEARCH_AGENDA.md"
     code_locations:
