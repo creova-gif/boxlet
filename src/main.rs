@@ -2,9 +2,7 @@
 
 #[cfg(target_os = "linux")]
 use std::io::Write;
-#[cfg(any(target_os = "linux", test))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 #[cfg(target_os = "linux")]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,6 +15,9 @@ use boxlet::error::{BoxletError, Result};
 use boxlet::oci::state::DEFAULT_STATE_ROOT;
 #[cfg(target_os = "linux")]
 use boxlet::policy::{merge_policies, ExecutionPolicy, IoMaxRule, NetworkMode};
+#[cfg(target_os = "linux")]
+use boxlet::session::ResumeReport;
+use boxlet::session::{ResumeClass, SessionStore, StepStatus};
 use boxlet::snapshot::{gc_snapshots, snapshot_log, GcOptions, TreeManifest, WorkspaceSnapshot};
 use boxlet::vmsnap::{VmGcOptions, VmSnapshotManifest, VmSnapshotStore};
 #[cfg(unix)]
@@ -211,6 +212,140 @@ enum CheckpointCommand {
     },
 }
 
+/// Policy override flags shared by `session run` and `session resume`.
+#[derive(Debug, clap::Args)]
+struct SessionPolicyArgs {
+    /// Hard cgroup v2 memory limit (e.g. 128m, 1g, 65536).
+    #[arg(long)]
+    memory: Option<String>,
+    /// CPU limit in cores (e.g. 0.5, 2.0).
+    #[arg(long)]
+    cpus: Option<f64>,
+    /// Maximum number of processes/threads (`pids.max`).
+    #[arg(long)]
+    pids: Option<i64>,
+    /// Network isolation mode (`none` or `host`).
+    #[arg(long)]
+    network: Option<String>,
+    /// Set or override an environment variable (`KEY=VALUE`, repeatable).
+    #[arg(short = 'e', long = "env")]
+    envs: Vec<String>,
+    /// Override the working directory inside the container (must start with `/`).
+    #[arg(long)]
+    cwd: Option<String>,
+    /// Maximum execution timeout in seconds.
+    #[arg(long)]
+    timeout: Option<u64>,
+    /// Maximum bytes captured per stream (`stdout` and `stderr`).
+    #[arg(long)]
+    max_output_bytes: Option<usize>,
+    /// Full `ExecutionPolicy` JSON used as the base; explicit flags override it field-wise.
+    #[arg(long)]
+    policy: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+enum SessionCommand {
+    /// Create a named agent session bound to an OCI bundle.
+    Create {
+        /// Session id (validated container-id-safe name).
+        id: String,
+        /// Human-facing session name (defaults to the id).
+        #[arg(long)]
+        name: Option<String>,
+        /// Path to the OCI bundle directory containing `config.json`.
+        bundle: PathBuf,
+        /// Backend label recorded on the session (e.g. `linux-cgroup-v2`,
+        /// `firecracker-vm`); updated automatically on `session run`.
+        #[arg(long, default_value = "unspecified")]
+        backend: String,
+        /// Session store directory (default: `$BOXLET_HOME/sessions`).
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Emit the `boxlet-session/v1` document as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List recorded agent sessions.
+    List {
+        /// Session store directory (default: `$BOXLET_HOME/sessions`).
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Emit the sessions as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a session document including its ordered step chain.
+    Show {
+        /// Session id.
+        id: String,
+        /// Session store directory (default: `$BOXLET_HOME/sessions`).
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Emit the `boxlet-session/v1` document as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Execute `sh -c <CMD>` as the next step of a session (Linux backend),
+    /// then checkpoint the bundle rootfs into a filesystem snapshot so the
+    /// step records an honest `fs_snapshot_restart` resume class.
+    Run {
+        /// Session id.
+        id: String,
+        /// Step label recorded on the session chain.
+        #[arg(long)]
+        label: Option<String>,
+        /// Shell command (`sh -c <CMD>`) executed inside the sandbox.
+        #[arg(long)]
+        cmd: String,
+        #[command(flatten)]
+        policy: SessionPolicyArgs,
+        /// Session store directory (default: `$BOXLET_HOME/sessions`).
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Emit the run result and appended step as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Checkpoint the session bundle's rootfs into the session store and
+    /// record a step. Portable: performs no sandbox execution.
+    Checkpoint {
+        /// Session id.
+        id: String,
+        /// Step label recorded on the session chain.
+        #[arg(long)]
+        label: Option<String>,
+        /// Session store directory (default: `$BOXLET_HOME/sessions`).
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Emit the appended step as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resume a session: restore the selected step's filesystem snapshot over
+    /// the bundle rootfs and re-run its recorded command (Linux backend).
+    /// Steps recorded as `vm_state_restore` or without a checkpoint resume
+    /// with an honest weaker class.
+    Resume {
+        /// Session id.
+        id: String,
+        /// Step ordinal to resume from (default: latest step).
+        #[arg(long)]
+        step: Option<u64>,
+        /// Step label for the resumed run.
+        #[arg(long)]
+        label: Option<String>,
+        #[command(flatten)]
+        policy: SessionPolicyArgs,
+        /// Session store directory (default: `$BOXLET_HOME/sessions`).
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Emit the `boxlet-session-resume/v1` report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Create a container from an OCI bundle (`config.json` honored verbatim).
@@ -285,6 +420,12 @@ enum Commands {
     Checkpoint {
         #[command(subcommand)]
         command: CheckpointCommand,
+    },
+    /// Manage named, resumable agent sessions: ordered run-chains with
+    /// honest resume-class tracking (V11-M3).
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
     },
     /// Verify a signed `boxlet-receipt/v1` offline against its embedded key,
     /// an optional pinned fingerprint, an audit ledger, and/or a chain checkpoint.
@@ -1502,6 +1643,12 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         }
         #[cfg(unix)]
         Commands::Checkpoint { command } => dispatch_checkpoint(command),
+        Commands::Session { command } => dispatch_session(
+            command,
+            cli.root,
+            cli.cgroup_parent,
+            cli.audit_log.map(JsonlAuditLogger::new),
+        ),
         other => dispatch_platform(
             cli.root,
             cli.cgroup_parent,
@@ -2291,7 +2438,10 @@ fn dispatch_platform(
         | Commands::TemplateSign { .. }
         | Commands::TemplateVerify { .. }
         | Commands::TemplateCompose { .. }
-        | Commands::TemplateIndex { .. } => Ok(ExitCode::SUCCESS),
+        | Commands::TemplateIndex { .. }
+        // `session` is dispatched in `dispatch()` (portable store ops);
+        // `run`/`resume` re-enter through `dispatch_session_engine`.
+        | Commands::Session { .. } => Ok(ExitCode::SUCCESS),
     }
 }
 
@@ -2592,6 +2742,497 @@ fn now_unix_secs() -> u64 {
 
 /// `boxlet checkpoint` dispatch (V11-M3, ADR-022).
 #[cfg(unix)]
+fn session_store_dir(store: Option<PathBuf>) -> PathBuf {
+    store.unwrap_or_else(SessionStore::default_dir)
+}
+
+/// Checkpoints the session bundle rootfs into `<store>/snapshots` and records
+/// a step whose resume class is honestly `fs_snapshot_restart`.
+fn session_checkpoint_step(
+    store_dir: &Path,
+    session_id: &str,
+    label: Option<String>,
+    json: bool,
+) -> Result<ExitCode> {
+    let store = SessionStore::new(store_dir);
+    let session = store.load(session_id)?;
+    let next_seq = session.steps.len() as u64;
+    let snap_id = format!("{session_id}-s{next_seq}");
+    let snapshot = WorkspaceSnapshot::create(
+        &snap_id,
+        &session.bundle.join("rootfs"),
+        &store_dir.join("snapshots"),
+    )?;
+    let step = store.append_step(
+        session_id,
+        label.as_deref(),
+        None,
+        None,
+        Some(snapshot.id.clone()),
+        None,
+        ResumeClass::FsSnapshotRestart,
+        StepStatus::Recorded,
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&step)?);
+    } else {
+        println!(
+            "session={} step={} label=\"{}\" fs_snapshot={} resume_class={}",
+            session_id,
+            step.seq,
+            step.label,
+            snapshot.id,
+            step.resume_class.as_str()
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_session(
+    command: SessionCommand,
+    root: PathBuf,
+    cgroup_parent: PathBuf,
+    audit_logger: Option<JsonlAuditLogger>,
+) -> Result<ExitCode> {
+    match command {
+        SessionCommand::Create {
+            id,
+            name,
+            bundle,
+            backend,
+            store,
+            json,
+        } => {
+            let store_dir = session_store_dir(store);
+            let store = SessionStore::new(&store_dir);
+            let session = store.create(&id, name.as_deref().unwrap_or(&id), &backend, &bundle)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&session)?);
+            } else {
+                println!(
+                    "session={} name=\"{}\" backend={} bundle={} store={}",
+                    session.session_id,
+                    session.name,
+                    session.backend,
+                    session.bundle.display(),
+                    store_dir.display()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        SessionCommand::List { store, json } => {
+            let store_dir = session_store_dir(store);
+            let store = SessionStore::new(&store_dir);
+            let sessions = store.list()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sessions)?);
+            } else if sessions.is_empty() {
+                println!("(no sessions)");
+            } else {
+                for s in &sessions {
+                    println!(
+                        "session={} name=\"{}\" steps={} backend={} bundle={}",
+                        s.session_id,
+                        s.name,
+                        s.steps.len(),
+                        s.backend,
+                        s.bundle.display()
+                    );
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        SessionCommand::Show { id, store, json } => {
+            let store_dir = session_store_dir(store);
+            let store = SessionStore::new(&store_dir);
+            let session = store.load(&id)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&session)?);
+            } else {
+                println!(
+                    "session={} name=\"{}\" backend={} bundle={}",
+                    session.session_id,
+                    session.name,
+                    session.backend,
+                    session.bundle.display()
+                );
+                if session.steps.is_empty() {
+                    println!("  (no steps)");
+                }
+                for step in &session.steps {
+                    let cmd = step
+                        .command
+                        .as_ref()
+                        .map(|c| c.join(" "))
+                        .unwrap_or_else(|| "-".to_string());
+                    println!(
+                        "  step {} label=\"{}\" status={} resume={} cmd=[{}] fs={} vm={} receipt={}",
+                        step.seq,
+                        step.label,
+                        step.status.as_str(),
+                        step.resume_class.as_str(),
+                        cmd,
+                        step.fs_snapshot_id.as_deref().unwrap_or("-"),
+                        step.vm_snapshot_id.as_deref().unwrap_or("-"),
+                        step.receipt_id.as_deref().unwrap_or("-")
+                    );
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        SessionCommand::Checkpoint {
+            id,
+            label,
+            store,
+            json,
+        } => session_checkpoint_step(&session_store_dir(store), &id, label, json),
+        SessionCommand::Run {
+            id,
+            label,
+            cmd,
+            policy,
+            store,
+            json,
+        } => session_run(
+            root,
+            cgroup_parent,
+            audit_logger,
+            &id,
+            label,
+            cmd,
+            policy,
+            store,
+            json,
+        ),
+        SessionCommand::Resume {
+            id,
+            step,
+            label,
+            policy,
+            store,
+            json,
+        } => session_resume(
+            root,
+            cgroup_parent,
+            audit_logger,
+            &id,
+            step,
+            label,
+            policy,
+            store,
+            json,
+        ),
+    }
+}
+
+/// Builds the execution policy for `session run`/`session resume`: CLI flags
+/// form the primary policy, an optional `--policy` JSON file is the fallback
+/// (same merge semantics as `run --template`, ADR-020).
+#[cfg(target_os = "linux")]
+fn session_policy(args: &SessionPolicyArgs) -> Result<ExecutionPolicy> {
+    let mut policy = build_execution_policy(
+        args.memory.as_deref(),
+        args.cpus,
+        args.pids,
+        &[],
+        None,
+        &[],
+        &[],
+        None,
+        args.envs.clone(),
+        args.cwd.clone(),
+        None,
+        args.network.as_deref(),
+        &[],
+        &[],
+        None,
+        args.timeout,
+        args.max_output_bytes,
+    )?;
+    if let Some(path) = &args.policy {
+        let text = std::fs::read_to_string(path).map_err(|e| BoxletError::InvalidPolicy {
+            reason: format!("cannot read policy file '{}': {e}", path.display()),
+        })?;
+        let file_policy: ExecutionPolicy =
+            serde_json::from_str(&text).map_err(|e| BoxletError::InvalidPolicy {
+                reason: format!("invalid ExecutionPolicy JSON in '{}': {e}", path.display()),
+            })?;
+        file_policy.validate()?;
+        policy = merge_policies(policy, file_policy);
+    }
+    policy.validate()?;
+    Ok(policy)
+}
+
+/// Shared tail of `session run`/`session resume`: executes `policy` against
+/// the session bundle, checkpoints the resulting rootfs, appends a step with
+/// an honest `fs_snapshot_restart` resume class, and prints the outcome.
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+fn session_execute_and_record(
+    root: PathBuf,
+    cgroup_parent: PathBuf,
+    audit_logger: Option<JsonlAuditLogger>,
+    store_dir: &Path,
+    session_id: &str,
+    bundle: &Path,
+    policy: ExecutionPolicy,
+    argv: Vec<String>,
+    label: Option<String>,
+    resume_report: Option<&ResumeReport>,
+    json: bool,
+) -> Result<ExitCode> {
+    let store = SessionStore::new(store_dir);
+    let container_id = generate_container_id();
+    let backend = boxlet::LinuxBackend::new(root.clone(), cgroup_parent);
+    let engine = boxlet::Engine::new(backend)
+        .with_optional_audit_logger(audit_logger)
+        .with_receipt_dir(root.join("receipts"));
+    let (result, receipt) = engine.run_with_receipt(&container_id, bundle, &policy)?;
+
+    {
+        let mut session = store.load(session_id)?;
+        session.backend = engine.backend_name().to_string();
+        store.save(&session)?;
+    }
+
+    let next_seq = store.load(session_id)?.steps.len() as u64;
+    let snap_id = format!("{session_id}-s{next_seq}");
+    let snapshot = WorkspaceSnapshot::create(
+        &snap_id,
+        &bundle.join("rootfs"),
+        &store_dir.join("snapshots"),
+    )?;
+    let status = if result.exit_code == Some(0) {
+        StepStatus::Succeeded
+    } else {
+        StepStatus::Failed
+    };
+    let step = store.append_step(
+        session_id,
+        label.as_deref(),
+        Some(argv),
+        receipt.map(|r| r.receipt_id),
+        Some(snapshot.id.clone()),
+        None,
+        ResumeClass::FsSnapshotRestart,
+        status,
+    )?;
+
+    let exit = if let Some(code) = result.exit_code {
+        ExitCode::from(u8::try_from(code).unwrap_or(1))
+    } else if let Some(sig) = result.violations.termination_signal {
+        ExitCode::from(u8::try_from(128 + sig).unwrap_or(137))
+    } else {
+        ExitCode::FAILURE
+    };
+
+    if json {
+        let mut out = serde_json::json!({ "result": result, "step": step });
+        if let Some(report) = resume_report {
+            out["resume"] = serde_json::to_value(report)?;
+        }
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        let _ = std::io::stdout().write_all(&result.stdout);
+        let _ = std::io::stderr().write_all(&result.stderr);
+        if let Some(report) = resume_report {
+            let changes = report
+                .applied_diff
+                .as_ref()
+                .map(|d| {
+                    format!(
+                        "+{} ~{} -{}",
+                        d.added.len(),
+                        d.modified.len(),
+                        d.deleted.len()
+                    )
+                })
+                .unwrap_or_else(|| "none".to_string());
+            println!(
+                "resume session={} from_step={} class={} fs_changes={} restart=[{}]",
+                report.session_id,
+                report.step_seq,
+                report.resume_class.as_str(),
+                changes,
+                report.restart_command.as_deref().unwrap_or(&[]).join(" ")
+            );
+        }
+        println!(
+            "session={} step={} status={} resume_class={} fs_snapshot={}",
+            session_id,
+            step.seq,
+            step.status.as_str(),
+            step.resume_class.as_str(),
+            snapshot.id
+        );
+    }
+    Ok(exit)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+fn session_run(
+    root: PathBuf,
+    cgroup_parent: PathBuf,
+    audit_logger: Option<JsonlAuditLogger>,
+    session_id: &str,
+    label: Option<String>,
+    cmd: String,
+    policy_args: SessionPolicyArgs,
+    store: Option<PathBuf>,
+    json: bool,
+) -> Result<ExitCode> {
+    let store_dir = session_store_dir(store);
+    let session_store = SessionStore::new(&store_dir);
+    let session = session_store.load(session_id)?;
+    let argv = vec!["/bin/sh".to_string(), "-c".to_string(), cmd];
+    let mut policy = session_policy(&policy_args)?;
+    policy.args_override = Some(argv.clone());
+    policy.validate()?;
+    session_execute_and_record(
+        root,
+        cgroup_parent,
+        audit_logger,
+        &store_dir,
+        session_id,
+        &session.bundle,
+        policy,
+        argv,
+        label,
+        None,
+        json,
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+fn session_resume(
+    root: PathBuf,
+    cgroup_parent: PathBuf,
+    audit_logger: Option<JsonlAuditLogger>,
+    session_id: &str,
+    step_sel: Option<u64>,
+    label: Option<String>,
+    policy_args: SessionPolicyArgs,
+    store: Option<PathBuf>,
+    json: bool,
+) -> Result<ExitCode> {
+    let store_dir = session_store_dir(store);
+    let session_store = SessionStore::new(&store_dir);
+    let session = session_store.load(session_id)?;
+    if session.steps.is_empty() {
+        return Err(BoxletError::InvalidPolicy {
+            reason: format!("session '{session_id}' has no steps to resume"),
+        });
+    }
+    let step_idx = match step_sel {
+        Some(seq) => usize::try_from(seq)
+            .ok()
+            .filter(|i| *i < session.steps.len())
+            .ok_or_else(|| BoxletError::InvalidPolicy {
+                reason: format!("session '{session_id}' has no step {seq}"),
+            })?,
+        None => session.steps.len() - 1,
+    };
+    let source = session.steps[step_idx].clone();
+    let restart_command = source
+        .command
+        .clone()
+        .ok_or_else(|| BoxletError::InvalidPolicy {
+            reason: format!(
+                "step {} of session '{session_id}' recorded no command to restart",
+                source.seq
+            ),
+        })?;
+
+    // Restore workspace state according to the recorded resume class. The
+    // report never claims a stronger class than the checkpoint provides.
+    let mut applied_diff = None;
+    match source.resume_class {
+        ResumeClass::VmStateRestore => {
+            return Err(BoxletError::InvalidPolicy {
+                reason: "step was recorded with vm_state_restore; live VM resume is \
+                         not yet wired through the session CLI — restore the VM \
+                         snapshot via `boxlet checkpoint restore` instead"
+                    .to_string(),
+            });
+        }
+        ResumeClass::FsSnapshotRestart => {
+            if let Some(ref snap_id) = source.fs_snapshot_id {
+                let snap_dir = store_dir.join("snapshots").join(snap_id);
+                applied_diff = Some(WorkspaceSnapshot::restore_from_dir(
+                    &snap_dir,
+                    &session.bundle.join("rootfs"),
+                )?);
+            }
+        }
+        ResumeClass::FreshStart => {}
+    }
+
+    let report = ResumeReport {
+        session_id: session_id.to_string(),
+        step_seq: source.seq,
+        resume_class: source.resume_class,
+        applied_diff,
+        restart_command: Some(restart_command.clone()),
+    };
+
+    let mut policy = session_policy(&policy_args)?;
+    policy.args_override = Some(restart_command);
+    policy.validate()?;
+    session_execute_and_record(
+        root,
+        cgroup_parent,
+        audit_logger,
+        &store_dir,
+        session_id,
+        &session.bundle,
+        policy,
+        report.restart_command.clone().unwrap_or_default(),
+        label,
+        Some(&report),
+        json,
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
+fn session_run(
+    _root: PathBuf,
+    _cgroup_parent: PathBuf,
+    _audit_logger: Option<JsonlAuditLogger>,
+    _session_id: &str,
+    _label: Option<String>,
+    _cmd: String,
+    _policy_args: SessionPolicyArgs,
+    _store: Option<PathBuf>,
+    _json: bool,
+) -> Result<ExitCode> {
+    Err(BoxletError::UnsupportedPlatform {
+        feature: "agent session run",
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
+fn session_resume(
+    _root: PathBuf,
+    _cgroup_parent: PathBuf,
+    _audit_logger: Option<JsonlAuditLogger>,
+    _session_id: &str,
+    _step: Option<u64>,
+    _label: Option<String>,
+    _policy_args: SessionPolicyArgs,
+    _store: Option<PathBuf>,
+    _json: bool,
+) -> Result<ExitCode> {
+    Err(BoxletError::UnsupportedPlatform {
+        feature: "agent session resume",
+    })
+}
+
 fn dispatch_checkpoint(cmd: CheckpointCommand) -> Result<ExitCode> {
     match cmd {
         CheckpointCommand::Create {
@@ -3006,6 +3647,112 @@ mod tests {
                 source,
             })?;
         assert_eq!(restored_bytes, b"v1\n");
+        Ok(())
+    }
+
+    #[test]
+    fn cli_session_create_checkpoint_show_list_portably() -> Result<()> {
+        let tmp = tempfile::tempdir().map_err(|source| BoxletError::StateStore {
+            path: PathBuf::from("tempdir"),
+            source,
+        })?;
+        let bundle_dir = tmp.path().join("bundle");
+        let rootfs = bundle_dir.join("rootfs");
+        let store_dir = tmp.path().join("sessions");
+        std::fs::create_dir_all(&rootfs).map_err(|source| BoxletError::StateStore {
+            path: rootfs.clone(),
+            source,
+        })?;
+        std::fs::write(rootfs.join("work.txt"), b"v1\n").map_err(|source| {
+            BoxletError::StateStore {
+                path: rootfs.join("work.txt"),
+                source,
+            }
+        })?;
+
+        let store_arg = store_dir.to_str().unwrap_or_default();
+        let bundle_arg = bundle_dir.to_str().unwrap_or_default();
+
+        let create_cli = Cli::try_parse_from([
+            "boxlet",
+            "session",
+            "create",
+            "agent-test",
+            bundle_arg,
+            "--name",
+            "tester",
+            "--store",
+            store_arg,
+            "--json",
+        ])
+        .map_err(|err| BoxletError::InvalidPolicy {
+            reason: err.to_string(),
+        })?;
+        assert_eq!(dispatch(create_cli)?, ExitCode::SUCCESS);
+        assert!(store_dir.join("agent-test.json").exists());
+
+        std::fs::write(rootfs.join("work.txt"), b"v2\n").map_err(|source| {
+            BoxletError::StateStore {
+                path: rootfs.join("work.txt"),
+                source,
+            }
+        })?;
+        let checkpoint_cli = Cli::try_parse_from([
+            "boxlet",
+            "session",
+            "checkpoint",
+            "agent-test",
+            "--label",
+            "baseline",
+            "--store",
+            store_arg,
+        ])
+        .map_err(|err| BoxletError::InvalidPolicy {
+            reason: err.to_string(),
+        })?;
+        assert_eq!(dispatch(checkpoint_cli)?, ExitCode::SUCCESS);
+        assert!(store_dir.join("snapshots").join("agent-test-s0").is_dir());
+
+        for args in [
+            vec![
+                "boxlet",
+                "session",
+                "show",
+                "agent-test",
+                "--store",
+                store_arg,
+            ],
+            vec!["boxlet", "session", "list", "--store", store_arg],
+            vec![
+                "boxlet",
+                "session",
+                "show",
+                "agent-test",
+                "--store",
+                store_arg,
+                "--json",
+            ],
+        ] {
+            let cli = Cli::try_parse_from(args).map_err(|err| BoxletError::InvalidPolicy {
+                reason: err.to_string(),
+            })?;
+            assert_eq!(dispatch(cli)?, ExitCode::SUCCESS);
+        }
+
+        // Duplicate session ids are rejected.
+        let dup_cli = Cli::try_parse_from([
+            "boxlet",
+            "session",
+            "create",
+            "agent-test",
+            bundle_arg,
+            "--store",
+            store_arg,
+        ])
+        .map_err(|err| BoxletError::InvalidPolicy {
+            reason: err.to_string(),
+        })?;
+        assert!(dispatch(dup_cli).is_err());
         Ok(())
     }
 

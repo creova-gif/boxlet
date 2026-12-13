@@ -15,9 +15,13 @@ Deferred work captured during `/plan-ceo-review` of the boxlet v11 design
   SmallCloud's concern, not boxlet's.
 - **Public SDK/CLI polish.** v11 optimizes for Keelway + SmallCloud integration
   depth; a public SDK is layered on after contracts stabilize.
-- **Agent OS north-star items.** Session persistence beyond the minimal
-  run-chain primitive, agent-to-agent messaging, tool marketplace — documented
-  direction, explicitly out of v11 scope.
+- **Agent OS north-star items.** The minimal run-chain primitive shipped in
+  ADR-023 (`boxlet session`: portable `boxlet-session/v1` store, honest
+  resume classes, fs-snapshot resume on Linux). Still deferred: session
+  persistence beyond run-chains (live process state, `vm_state_restore`
+  execution once KVM-validated), session GC/retention, agent-to-agent
+  messaging, tool marketplace — documented direction, explicitly out of v11
+  scope.
 - **Snapshot store retention/GC policy.** Filesystem side shipped:
   `boxlet snapshot-gc` (`gc_snapshots`) provides TTL/max-count/max-bytes
   eviction, `--keep` pinning, and `--dry-run`. VM side shipped in ADR-022:

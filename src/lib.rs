@@ -24,6 +24,7 @@ pub mod replay;
 pub mod rootfsimg;
 #[cfg(unix)]
 pub mod serve;
+pub mod session;
 pub mod snapshot;
 pub mod template;
 pub mod traits;
@@ -79,6 +80,9 @@ pub use replay::{
 pub use rootfsimg::{build_ext4_image, inject_guest_agent, prepare_guest_rootfs};
 #[cfg(unix)]
 pub use serve::{default_socket_path, run_serve, ServeConfig, ServeState};
+pub use session::{
+    AgentSession, ResumeClass, ResumeReport, SessionStep, SessionStore, StepStatus, SESSION_SCHEMA,
+};
 pub use template::{
     build_template_index, check_bundle_binding, compose_templates, pack_template, read_template,
     sign_template, sign_template_file, template_canonical_bytes, verify_template, write_template,

@@ -23,6 +23,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 #### V11-M3 — `boxlet snapshot-log` git-like snapshot history
 - **`boxlet snapshot-log --dir <base>`:** lists every snapshot directory newest-first (directory mtime + id ordering, same as `snapshot-gc`) with manifest entry counts and per-snapshot `FsDiff` (`+added ~modified -deleted`) against the chronologically previous snapshot; `--json` emits the `SnapshotLogReport`. Per-directory read errors are reported inline rather than aborting the listing.
 
+#### V11-M3 — `boxlet session` agent-session primitive (ADR-023)
+- **`src/session.rs` — `boxlet-session/v1` store:** named, resumable run-chains as plain portable JSON at `$BOXLET_HOME/sessions/<id>.json`; each `SessionStep` records command argv, receipt id, fs/VM snapshot ids, status, and an honest `ResumeClass` (`vm_state_restore` / `fs_snapshot_restart` / `fresh_start`) — never claiming a stronger guarantee than the checkpoint provides.
+- **CLI:** `session create|list|show|checkpoint` are fully portable; `session run` executes through the Linux engine, checkpoints the bundle rootfs into `<store>/snapshots/`, and appends a step with its receipt id; `session resume [--step N]` restores the recorded fs snapshot (reporting the applied `FsDiff`) and re-executes the recorded argv verbatim, then records the new step. `vm_state_restore` steps fail closed until the Firecracker path is KVM-validated.
+- **Policy surface:** `session run|resume` take a focused flag subset plus `--policy <ExecutionPolicy.json>` fallback (same merge semantics as `run --template`).
+
 ### Fixed
 
 - `cargo audit`: bumped `serde_json` to 1.0.157 for RUSTSEC-2026-0649/0650/0659 and yanked `serde` 1.0.229 → 1.0.230.

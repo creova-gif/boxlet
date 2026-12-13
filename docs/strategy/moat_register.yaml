@@ -22,7 +22,8 @@ moats:
       - "Execution receipts and audit chain (src/receipt.rs, src/audit.rs, ADR-017)"
       - "VM checkpoint store: manifest pins, fork payload sharing, retention GC (src/vmsnap.rs, ADR-022)"
       - "Receipt replay: deterministic re-execution + semantic diff reports (src/replay.rs, `boxlet replay`)"
-    implementation_status: "All components implemented and unit-tested (116 lib + 13 bin tests); live-VM verification gated on KVM/Linux CI runner"
+      - "Agent sessions: resumable run-chains with honest resume classes (src/session.rs, ADR-023, `boxlet session`)"
+    implementation_status: "All components implemented and unit-tested (121 lib + 13 bin tests); live-VM verification gated on KVM/Linux CI runner"
     research_dependencies:
       - "docs/research/RESEARCH_AGENDA.md"
     code_locations:
@@ -92,6 +93,7 @@ moats:
       - "Snapshot create/restore + GC helpers in both SDKs"
       - "Template compose/index helpers in both SDKs"
       - "Append-only audit chain exportable as receipts"
+      - "Accumulated agent session history — portable `boxlet-session/v1` JSON (src/session.rs, ADR-023)"
       - "OCI-standard image formats (portable by design)"
     implementation_status: "Workflow features implemented; no customers yet"
     research_dependencies: []
@@ -99,6 +101,7 @@ moats:
       - "sdks/python/boxlet_client/verify.py"
       - "sdks/typescript/index.js"
       - "src/snapshot.rs"
+      - "src/session.rs"
       - "src/template.rs"
     required_datasets: []
     ip_implications: "None — switching value comes from accumulated usage, not IP"
