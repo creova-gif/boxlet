@@ -774,6 +774,40 @@ enum Commands {
         /// Path to the base OCI bundle directory containing `config.json`.
         bundle: PathBuf,
     },
+    /// Run the V11-M3 demo arc: snapshot → race candidate branches → diff →
+    /// promote winner → verify, emitting a `boxlet-demo/v1` report.
+    Demo {
+        /// Candidate shell commands (`sh -c <CMD>`) raced in isolated
+        /// branches (repeatable; defaults to the built-in 3-candidate arc).
+        #[arg(long = "candidate")]
+        candidates: Vec<String>,
+        /// Marker path inside the container rootfs candidates write to.
+        #[arg(long, default_value = "/demo-result.txt")]
+        marker: String,
+        /// Hard cgroup v2 memory limit (e.g. 128m, 1g, 65536).
+        #[arg(long)]
+        memory: Option<String>,
+        /// CPU limit in cores (e.g. 0.5, 2.0).
+        #[arg(long)]
+        cpus: Option<f64>,
+        /// Maximum number of processes/threads (`pids.max`).
+        #[arg(long)]
+        pids: Option<i64>,
+        /// Maximum execution timeout in seconds per candidate.
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Maximum bytes captured per stream per candidate.
+        #[arg(long)]
+        max_output_bytes: Option<usize>,
+        /// Maximum number of candidates executed concurrently.
+        #[arg(long)]
+        max_concurrency: Option<usize>,
+        /// Emit the `boxlet-demo/v1` report as JSON to stdout.
+        #[arg(long)]
+        json: bool,
+        /// Path to the OCI bundle directory containing `config.json`.
+        bundle: PathBuf,
+    },
     /// Run deterministic cold-start, snapshot/diff, and parallel branch latency benchmarks.
     Bench {
         /// Number of measured benchmark iterations (`>= 1`).
@@ -2293,6 +2327,77 @@ fn dispatch_platform(
                     Ok(ExitCode::FAILURE)
                 }
             }
+        }
+        Commands::Demo {
+            candidates,
+            marker,
+            memory,
+            cpus,
+            pids,
+            timeout,
+            max_output_bytes,
+            max_concurrency,
+            json,
+            bundle,
+        } => {
+            let mut policy = build_execution_policy(
+                memory.as_deref(),
+                cpus,
+                pids,
+                &[],
+                None,
+                &[],
+                &[],
+                None,
+                Vec::new(),
+                None,
+                None,
+                None,
+                &[],
+                &[],
+                None,
+                timeout,
+                max_output_bytes,
+            )?;
+            policy.max_concurrency = max_concurrency;
+            policy.validate()?;
+
+            let specs = if candidates.is_empty() {
+                boxlet::default_demo_candidates(&marker)
+            } else {
+                candidates
+                    .into_iter()
+                    .map(|command| boxlet::DemoCandidateSpec {
+                        command,
+                        expected_marker: None,
+                    })
+                    .collect()
+            };
+
+            let report = boxlet::run_demo(&engine, &bundle, &specs, &marker, &policy)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                for cand in &report.candidates {
+                    println!(
+                        "candidate={} exit={:?} changes={} passed={}",
+                        cand.branch_id, cand.exit_code, cand.changes, cand.passed
+                    );
+                }
+                println!(
+                    "promoted_branch_id={:?} verify.ok={} marker={} content={:?} diff_match={}",
+                    report.promoted_branch_id,
+                    report.verify.ok,
+                    report.verify.winner_marker_present,
+                    report.verify.marker_content_matches,
+                    report.verify.post_promote_diff_matches
+                );
+            }
+            Ok(if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         Commands::Eval {
             spec,

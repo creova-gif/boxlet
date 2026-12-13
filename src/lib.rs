@@ -2,6 +2,7 @@
 
 pub mod audit;
 pub mod bench;
+pub mod demo;
 pub mod doctor;
 pub mod engine;
 pub mod error;
@@ -34,6 +35,10 @@ pub mod vsock;
 
 pub use audit::{AuditEvent, AuditRecord, AuditSummary, JsonlAuditLogger};
 pub use bench::{BenchmarkConfig, BenchmarkReport, LatencySummary};
+pub use demo::{
+    default_demo_candidates, run_demo, DemoCandidate, DemoCandidateSpec, DemoReport, DemoVerify,
+    DEFAULT_MARKER, DEMO_SCHEMA,
+};
 pub use doctor::{run_doctor, DoctorCheck, DoctorReport, DoctorStatus};
 pub use engine::{BranchBatchReport, BranchExecutionResult, BranchSpec, Engine, PruneReport};
 pub use eval::{CandidateVerdict, EvalReport, EvalRubric, EvalSpec};

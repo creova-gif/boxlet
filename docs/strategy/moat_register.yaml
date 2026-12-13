@@ -23,7 +23,8 @@ moats:
       - "VM checkpoint store: manifest pins, fork payload sharing, retention GC (src/vmsnap.rs, ADR-022)"
       - "Receipt replay: deterministic re-execution + semantic diff reports (src/replay.rs, `boxlet replay`)"
       - "Agent sessions: resumable run-chains with honest resume classes (src/session.rs, ADR-023, `boxlet session`)"
-    implementation_status: "All components implemented and unit-tested (121 lib + 13 bin tests); live-VM verification gated on KVM/Linux CI runner"
+      - "Demo acceptance arc: snapshot/race/diff/promote/verify orchestration (src/demo.rs, `boxlet demo`, CI check 29)"
+    implementation_status: "All components implemented and unit-tested (123 lib + 14 bin tests); live-VM verification gated on KVM/Linux CI runner"
     research_dependencies:
       - "docs/research/RESEARCH_AGENDA.md"
     code_locations:

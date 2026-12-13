@@ -15,6 +15,11 @@ Deferred work captured during `/plan-ceo-review` of the boxlet v11 design
   SmallCloud's concern, not boxlet's.
 - **Public SDK/CLI polish.** v11 optimizes for Keelway + SmallCloud integration
   depth; a public SDK is layered on after contracts stabilize.
+- **VM-backend demo arc.** `boxlet demo` shipped the namespace-backend
+  acceptance arc (snapshot → race → diff → promote → verify, CI check 29).
+  The design's full cinematic arc — pull → serve → checkpoint → fork-N →
+  race → promote → verify — still needs the Firecracker path, gated on the
+  KVM CI runner (`firecracker-spike`).
 - **Agent OS north-star items.** The minimal run-chain primitive shipped in
   ADR-023 (`boxlet session`: portable `boxlet-session/v1` store, honest
   resume classes, fs-snapshot resume on Linux). Still deferred: session

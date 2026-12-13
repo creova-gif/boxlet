@@ -28,6 +28,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **CLI:** `session create|list|show|checkpoint` are fully portable; `session run` executes through the Linux engine, checkpoints the bundle rootfs into `<store>/snapshots/`, and appends a step with its receipt id; `session resume [--step N]` restores the recorded fs snapshot (reporting the applied `FsDiff`) and re-executes the recorded argv verbatim, then records the new step. `vm_state_restore` steps fail closed until the Firecracker path is KVM-validated.
 - **Policy surface:** `session run|resume` take a focused flag subset plus `--policy <ExecutionPolicy.json>` fallback (same merge semantics as `run --template`).
 
+#### V11-M3 — `boxlet demo` acceptance arc
+- **`boxlet demo <bundle>`:** one-command cinematic arc over the namespace backend — snapshot the workspace → race candidate branches in isolation (`run_branches_with_promotion`) → per-candidate `FsDiff` → promote the first passing candidate → verify (marker present, content match, post-promote diff equals promoted diff). Emits a `boxlet-demo/v1` `DemoReport`; exit 0 only when every applicable check passes.
+- **Built-in 3-candidate arc:** one clean winner (`alpha`), one failing candidate (`exit 1`), one alternate passer that must not win — proving first-passing promotion order. `--candidate <CMD>` (repeatable) and `--marker <PATH>` override for custom arcs; custom candidates record `marker_content_matches: null` (unverifiable, not a failure).
+- **CI gate:** `scripts/demo-v1.sh` gains Check 29 running `boxlet demo --json` on the privileged Linux suite (now 29 checks).
+
 ### Fixed
 
 - `cargo audit`: bumped `serde_json` to 1.0.157 for RUSTSEC-2026-0649/0650/0659 and yanked `serde` 1.0.229 → 1.0.230.

@@ -31,7 +31,7 @@ AUDIT_LOG="$WORK_DIR/audit.jsonl"
 STATE_ROOT="$WORK_DIR/state"
 
 cleanup() {
-  for id in ci-check-1 ci-check-2 ci-check-3 ci-check-4 ci-check-5 ci-check-6 ci-oci-lifecycle-1 ci-check-11 ci-check-12 ci-list-1 ci-list-2 eval-cand-tamper eval-cand-fail eval-cand-clean; do
+  for id in ci-check-1 ci-check-2 ci-check-3 ci-check-4 ci-check-5 ci-check-6 ci-oci-lifecycle-1 ci-check-11 ci-check-12 ci-list-1 ci-list-2 eval-cand-tamper eval-cand-fail eval-cand-clean demo-candidate-1 demo-candidate-2 demo-candidate-3; do
     if [[ -d "$CGROUP_PARENT/$id" ]]; then
       echo 1 | sudo tee "$CGROUP_PARENT/$id/cgroup.kill" >/dev/null 2>&1 || true
       sudo rmdir "$CGROUP_PARENT/$id" >/dev/null 2>&1 || true
@@ -1088,4 +1088,33 @@ assert data["cleanup"]["status"] == "clean", f"expected clean status, got {data[
 print(f"    per-run process overrides verified: exit_code={data['exit_code']}, stdout={stdout.strip().replace(chr(10), ' | ')!r}")
 PY
 
-echo "==> ALL 28/28 BOXLET V1+V2+V3+V4+V5+V6+V7+V8+V9+V10 CHECKS PASSED"
+# ------------------------------------------------------------------------------
+# Check 29: V11-M3 Demo Arc (snapshot -> race -> diff -> promote -> verify)
+# ------------------------------------------------------------------------------
+echo "==> [Check 29] [29/29] V11-M3 Demo Arc (boxlet demo)"
+sudo "$BOXLET_BIN" \
+  --root "$STATE_ROOT" \
+  --cgroup-parent "$CGROUP_PARENT" \
+  demo \
+  --json \
+  "$BUNDLE_DIR" > "$WORK_DIR/check29-demo.json"
+
+python3 - "$WORK_DIR/check29-demo.json" <<'PY'
+import json, sys
+
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+
+assert data["schema"] == "boxlet-demo/v1", f"unexpected schema: {data.get('schema')}"
+assert data["ok"] is True, f"demo report not ok: {data.get('verify')}"
+assert data["verify"]["promoted"] is True, "no winner promoted"
+assert data["verify"]["post_promote_diff_matches"] is True, "post-promote diff mismatch"
+assert data["promoted_branch_id"] == "demo-candidate-1", (
+    f"expected first-passing candidate to win, got {data.get('promoted_branch_id')}"
+)
+passed = [c for c in data["candidates"] if c["passed"]]
+assert len(passed) == 2, f"expected 2 passing candidates, got {len(passed)}"
+print(f"    demo arc verified: promoted={data['promoted_branch_id']}, verify.ok={data['verify']['ok']}")
+PY
+
+echo "==> ALL 29/29 BOXLET V1+V2+V3+V4+V5+V6+V7+V8+V9+V10+V11-M3 CHECKS PASSED"
