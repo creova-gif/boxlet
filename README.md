@@ -1,3 +1,6 @@
+> **Field survey** — an exploration, not a shipping product.
+> The instruments that came out of this practice: [`keelway-verify`](https://github.com/creova-gif/keelway/tree/main/pkgs/keelway-evidence) · [`attestline`](https://github.com/creova-gif/attestline)
+
 <div align="center">
 
 <p><img src="assets/brand/boxlet-avatar.svg" alt="Boxlet mark" width="64" height="64">&nbsp;&nbsp;<strong><code>boxlet</code></strong></p>
