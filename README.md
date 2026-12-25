@@ -650,7 +650,7 @@ For the full trust-boundary diagram, threat matrix, and residual risk analysis, 
 
 | Command | Purpose |
 | :--- | :--- |
-| `boxlet serve [--socket PATH] [--stdio]` | Durable run registry + control API (UDS HTTP/1.1 or stdio JSON-RPC) |
+| `boxlet serve [--socket PATH] [--stdio] [--bind 127.0.0.1:PORT]` | Durable run registry + control API (UDS HTTP/1.1 or stdio JSON-RPC); `--bind` adds a loopback TCP listener with the read-only `/api/*` surface and browser console at `/console` |
 | `boxlet run --network mediated --allow-domain … --allow-endpoint …` | Mediated egress: no default route, tproxy classification, credential broker, audited denials |
 | `boxlet security [--json]` | 7-probe isolation battery + reproducibility + snapshot-recovery checks |
 | `boxlet attest keygen\|sign\|verify` / `boxlet verify` | ed25519 receipts, audit-chain verification, `--json` reports |

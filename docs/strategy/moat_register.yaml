@@ -95,6 +95,7 @@ moats:
       - "Template compose/index helpers in both SDKs"
       - "Append-only audit chain exportable as receipts"
       - "Accumulated agent session history — portable `boxlet-session/v1` JSON (src/session.rs, ADR-023)"
+      - "Console surfaces session/snapshot/receipt history in one inspectable UI (ADR-024)"
       - "OCI-standard image formats (portable by design)"
     implementation_status: "Workflow features implemented; no customers yet"
     research_dependencies: []
@@ -159,6 +160,7 @@ moats:
       - "ADR series 014-021 documenting every security boundary"
       - "`boxlet doctor` prerequisite checks incl. mediated_networking probe"
       - "Reproducible isolation probe suite (ADR-019)"
+      - "Serve read API + embedded console exposing receipts, audit chain, sessions, and VM snapshot lineage for inspection (ADR-024)"
     implementation_status: "Documentation and test scaffolding complete; live verification pending KVM"
     research_dependencies: []
     code_locations:
@@ -166,6 +168,8 @@ moats:
       - "SECURITY.md"
       - "docs/adr/"
       - "src/doctor.rs"
+      - "src/serve.rs"
+      - "console/index.html"
     required_datasets: []
     ip_implications: "Public trust artifacts (ADRs, threat model) are brand assets"
     commercial_value: "Trust shortens security review — the #1 enterprise sales bottleneck for infra"

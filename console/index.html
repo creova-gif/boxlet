@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>boxlet console</title>
+<link rel="stylesheet" href="/console/brand.css">
+<style>
+  .empty-state { padding: 28px 20px; color: var(--color-slate); font-size: 13px; }
+  .empty-state code { font-family: var(--font-mono); font-size: 11px; color: var(--color-rust); }
+  .detail-row { display: none; }
+  .detail-row.open { display: table-row; }
+  .detail-cell { padding: 14px 20px; background: var(--color-bone); border-bottom: 1px solid var(--color-seam); }
+  .detail-cell pre {
+    font-family: var(--font-mono); font-size: 11px; line-height: 150%;
+    background: var(--color-terminal); color: #B8B0A0; border-radius: 4px;
+    padding: 12px 14px; overflow: auto; max-height: 320px; white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .kv-link { color: var(--color-rust); text-decoration: none; }
+  .kv-link:hover { text-decoration: underline; }
+  .status-succeeded { color: var(--color-patina); font-weight: 600; }
+  .status-failed, .status-cancelled { color: var(--color-violated); font-weight: 600; }
+  .status-queued, .status-running { color: var(--color-degraded); font-weight: 600; }
+  .refresh-note { font-family: var(--font-mono); font-size: 10px; color: var(--color-slate); }
+  .btn:disabled { opacity: .5; cursor: default; }
+</style>
+</head>
+<body>
+
+<div class="console">
+  <aside class="console-side">
+    <div class="console-brand">
+      <svg class="mark" viewBox="0 0 20 20" fill="none"><rect x="1" y="1" width="18" height="18" stroke="#C24E1B" stroke-width="1.5"/><rect x="6" y="6" width="8" height="8" fill="#C24E1B"/></svg>
+      <span class="name">boxlet</span>
+      <span class="tag">console</span>
+    </div>
+    <nav class="console-nav">
+      <div class="nav-group">RUNTIME</div>
+      <a href="#overview" data-view="overview">Overview</a>
+      <a href="#executions" data-view="executions">Executions</a>
+      <a href="#sessions" data-view="sessions">Sessions</a>
+      <a href="#snapshots" data-view="snapshots">Snapshots</a>
+      <div class="nav-group">EVIDENCE</div>
+      <a href="#receipts" data-view="receipts">Receipts</a>
+      <a href="#audit" data-view="audit">Audit</a>
+      <div class="nav-group">HOST</div>
+      <a href="#diagnostics" data-view="diagnostics">Diagnostics</a>
+    </nav>
+    <div class="console-foot" id="foot-meta">v— · unix socket</div>
+  </aside>
+
+  <div class="console-main">
+
+    <!-- ============ OVERVIEW ============ -->
+    <section class="view active" id="view-overview">
+      <header class="console-head">
+        <div>
+          <div class="console-crumb">RUNTIME / overview</div>
+          <div class="console-title">Runtime overview</div>
+        </div>
+        <div class="console-actions">
+          <span class="refresh-note" id="ov-refresh"></span>
+          <span class="btn btn-ghost" id="ov-refresh-btn">Refresh</span>
+        </div>
+      </header>
+      <div class="console-body">
+        <div class="stat-row" id="ov-stats"></div>
+        <div style="display:flex;gap:24px;align-items:flex-start">
+          <div class="card" style="flex:1.15;padding:0">
+            <div style="padding:12px 20px;border-bottom:1px solid #EDE7DC"><span class="panel-label" style="padding:0">RECENT EXECUTIONS</span></div>
+            <div class="c-table" style="border:none" id="ov-recent"></div>
+          </div>
+          <div style="flex:1;display:flex;flex-direction:column;gap:16px">
+            <div class="card" style="padding:0">
+              <div style="padding:12px 20px;border-bottom:1px solid #EDE7DC"><span class="panel-label" style="padding:0">SERVER</span></div>
+              <div class="kv-rows" style="padding:6px 20px 14px" id="ov-meta"></div>
+            </div>
+            <div class="card" style="padding:0">
+              <div style="padding:12px 20px;border-bottom:1px solid #EDE7DC"><span class="panel-label" style="padding:0">VM SNAPSHOT STORE</span></div>
+              <div class="kv-rows" style="padding:6px 20px 14px" id="ov-vmstats"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ EXECUTIONS ============ -->
+    <section class="view" id="view-executions">
+      <header class="console-head">
+        <div>
+          <div class="console-crumb">RUNTIME / executions</div>
+          <div class="console-title">Run registry</div>
+        </div>
+        <div class="console-actions">
+          <span class="refresh-note" id="ex-refresh"></span>
+          <span class="btn btn-ghost" id="ex-refresh-btn">Refresh</span>
+        </div>
+      </header>
+      <div class="console-body">
+        <div class="card" style="padding:0">
+          <div class="c-table" id="ex-table"></div>
+        </div>
+        <div class="note-line">Registry is in-memory: restart loses run state. Receipts persist under <code id="ex-receipt-dir">&lt;state_root&gt;/receipts</code>.</div>
+      </div>
+    </section>
+
+    <!-- ============ SESSIONS ============ -->
+    <section class="view" id="view-sessions">
+      <header class="console-head">
+        <div>
+          <div class="console-crumb">RUNTIME / sessions</div>
+          <div class="console-title">Agent sessions</div>
+        </div>
+        <div class="console-actions">
+          <span class="refresh-note" id="se-refresh"></span>
+          <span class="btn btn-ghost" id="se-refresh-btn">Refresh</span>
+        </div>
+      </header>
+      <div class="console-body">
+        <div class="card" style="padding:0">
+          <div class="c-table" id="se-table"></div>
+        </div>
+        <div class="note-line">Portable <code>boxlet-session/v1</code> documents. Resume class is the strongest guarantee recorded: <code>vm_state_restore</code> &gt; <code>fs_snapshot_restart</code> &gt; <code>fresh_start</code>.</div>
+      </div>
+    </section>
+
+    <!-- ============ SNAPSHOTS ============ -->
+    <section class="view" id="view-snapshots">
+      <header class="console-head">
+        <div>
+          <div class="console-crumb">RUNTIME / snapshots</div>
+          <div class="console-title">VM snapshot store</div>
+        </div>
+        <div class="console-actions">
+          <span class="refresh-note" id="sn-refresh"></span>
+          <span class="btn btn-ghost" id="sn-refresh-btn">Refresh</span>
+        </div>
+      </header>
+      <div class="console-body">
+        <div class="stat-row" id="sn-stats"></div>
+        <div class="card" style="padding:0">
+          <div class="c-table" id="sn-table"></div>
+        </div>
+        <div class="note-line">Manifests pin snapshot-format version, CPU template, and kernel release; forks share payload until they diverge. Manage with <code>boxlet checkpoint gc</code>.</div>
+      </div>
+    </section>
+
+    <!-- ============ RECEIPTS ============ -->
+    <section class="view" id="view-receipts">
+      <header class="console-head">
+        <div>
+          <div class="console-crumb">EVIDENCE / receipts</div>
+          <div class="console-title">Execution receipts</div>
+        </div>
+        <div class="console-actions">
+          <span class="refresh-note" id="rc-refresh"></span>
+          <span class="btn btn-ghost" id="rc-refresh-btn">Refresh</span>
+        </div>
+      </header>
+      <div class="console-body">
+        <div class="card" style="padding:0">
+          <div class="c-table" id="rc-table"></div>
+        </div>
+        <div class="note-line">Unsigned <code>boxlet-receipt/v1</code> provenance bodies; sign with <code>boxlet attest</code> for attested checkpoints.</div>
+      </div>
+    </section>
+
+    <!-- ============ AUDIT ============ -->
+    <section class="view" id="view-audit">
+      <header class="console-head">
+        <div>
+          <div class="console-crumb">EVIDENCE / audit</div>
+          <div class="console-title">Audit ledger</div>
+        </div>
+        <div class="console-actions">
+          <span class="refresh-note" id="au-refresh"></span>
+          <span class="btn btn-ghost" id="au-refresh-btn">Refresh</span>
+        </div>
+      </header>
+      <div class="console-body" id="au-body"></div>
+    </section>
+
+    <!-- ============ DIAGNOSTICS ============ -->
+    <section class="view" id="view-diagnostics">
+      <header class="console-head">
+        <div>
+          <div class="console-crumb">HOST / diagnostics</div>
+          <div class="console-title">Host readiness</div>
+        </div>
+        <div class="console-actions">
+          <span class="refresh-note" id="dg-refresh"></span>
+          <span class="btn btn-ghost" id="dg-refresh-btn">Refresh</span>
+        </div>
+      </header>
+      <div class="console-body" id="dg-body"></div>
+    </section>
+
+  </div>
+</div>
+
+<script>
+"use strict";
+
+const $ = (sel, root) => (root || document).querySelector(sel);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;","\"":"&quot;"}[c]));
+const fmtBytes = n => n == null ? "—" : n >= 1<<30 ? (n/(1<<30)).toFixed(1)+"GiB" : n >= 1<<20 ? (n/(1<<20)).toFixed(1)+"MiB" : n >= 1<<10 ? (n/(1<<10)).toFixed(1)+"KiB" : n+"B";
+const fmtMs = ms => ms == null ? "—" : ms >= 1000 ? (ms/1000).toFixed(2)+"s" : ms+"ms";
+const fmtTs = s => s ? esc(String(s).replace("T"," ").replace(".000Z","Z")) : "—";
+const durMs = r => { const d = r && r.result && r.result.usage && r.result.usage.duration; return d ? d.secs*1000 + Math.round((d.nanos||0)/1e6) : null; };
+const ago = iso => { if(!iso) return "—"; const d=(Date.now()-new Date(iso).getTime())/1000; if(d<60)return "just now"; if(d<3600)return Math.floor(d/60)+"m ago"; if(d<86400)return Math.floor(d/3600)+"h ago"; return Math.floor(d/86400)+"d ago"; };
+const unixAgo = s => { const d=(Date.now()/1000)-s; if(d<60)return "just now"; if(d<3600)return Math.floor(d/60)+"m ago"; if(d<86400)return Math.floor(d/3600)+"h ago"; return Math.floor(d/86400)+"d ago"; };
+
+async function api(path) {
+  const r = await fetch(path, { headers: { "Accept": "application/json" } });
+  if (!r.ok) { const e = new Error(path+" → "+r.status); e.status = r.status; throw e; }
+  return r.json();
+}
+function note(el, msg) { const n = $(el); if (n) n.textContent = msg; }
+function failInto(el, e) {
+  const n = $(el); if (!n) return;
+  n.textContent = e.status === 404 ? "not configured" : "unavailable";
+}
+
+/* ---------- nav ---------- */
+const views = { overview:"view-overview", executions:"view-executions", sessions:"view-sessions", snapshots:"view-snapshots", receipts:"view-receipts", audit:"view-audit", diagnostics:"view-diagnostics" };
+const loaders = {};
+document.querySelectorAll(".console-nav a[data-view]").forEach(a => {
+  a.addEventListener("click", e => {
+    e.preventDefault();
+    const key = a.dataset.view;
+    document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+    $("#"+views[key]).classList.add("active");
+    document.querySelectorAll(".console-nav a").forEach(n => n.classList.remove("active"));
+    a.classList.add("active");
+    history.replaceState(null, "", "#"+key);
+    if (loaders[key]) loaders[key]();
+  });
+});
+const initial = location.hash.slice(1);
+if (views[initial]) {
+  document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+  $("#"+views[initial]).classList.add("active");
+  document.querySelector(`.console-nav a[data-view="${initial}"]`).classList.add("active");
+}
+
+/* ---------- shared bits ---------- */
+function kv(k, v) { return `<div class="kv-row"><span class="k">${esc(k)}</span><span class="v">${v}</span></div>`; }
+function empty(msg) { return `<div class="empty-state">${msg}</div>`; }
+function statusChip(s) {
+  const cls = { succeeded:"status-succeeded", failed:"status-failed", cancelled:"status-cancelled", queued:"status-queued", running:"status-running" }[s] || "";
+  return `<span class="${cls}">${esc(s)}</span>`;
+}
+function tableHead(cols) {
+  return `<div class="t-head">${cols.map(c=>`<div class="t-cell" ${c.w?`style="flex:0 0 ${c.w}px"`:""}>${esc(c.t)}</div>`).join("")}</div>`;
+}
+function detailRow(id, html) { return `<tr class="detail-row" id="det-${esc(id)}"><td class="detail-cell" colspan="99">${html}</td></tr>`; }
+
+/* ---------- overview ---------- */
+async function loadOverview() {
+  note("#ov-refresh", "loading…");
+  const [meta, runs, sessions, snaps, snapStats, receipts] = await Promise.all([
+    api("/api/meta"), api("/runs").catch(()=>[]), api("/api/sessions").catch(()=>[]),
+    api("/api/vm-snapshots").catch(()=>[]), api("/api/vm-snapshots/stats").catch(()=>null),
+    api("/api/receipts").catch(()=>[]),
+  ]);
+  $("#foot-meta").textContent = `v${meta.version} · ${meta.backend}`;
+  $("#ov-meta").innerHTML =
+    kv("version", esc(meta.version)) +
+    kv("backend", esc(meta.backend)) +
+    kv("workers", esc(meta.workers)) +
+    kv("transport", esc([meta.bind ? "tcp "+meta.bind : null, meta.socket_path ? "unix "+meta.socket_path : null, meta.stdio ? "stdio" : null].filter(Boolean).join(" + ") || "—")) +
+    kv("state_root", `<span style="font-size:10px">${esc(meta.state_root)}</span>`) +
+    kv("boxlet_home", `<span style="font-size:10px">${esc(meta.boxlet_home)}</span>`) +
+    kv("audit_log", meta.audit_log ? `<span style="font-size:10px">${esc(meta.audit_log)}</span>` : `<span style="color:var(--color-slate)">not configured</span>`);
+  if (snapStats) {
+    $("#ov-vmstats").innerHTML =
+      kv("snapshots", esc(snapStats.snapshots)) +
+      kv("total size", esc(fmtBytes(snapStats.total_bytes))) +
+      kv("shared payloads", esc(snapStats.shared_payload_snapshots));
+  } else {
+    $("#ov-vmstats").innerHTML = empty("snapshot store unavailable");
+  }
+  $("#ov-stats").innerHTML = [
+    ["RUNS", runs.length], ["SESSIONS", sessions.length],
+    ["VM SNAPSHOTS", snapStats ? snapStats.snapshots : "—"],
+    ["RECEIPTS", receipts.length],
+  ].map(([l,v]) => `<div class="stat-card"><div class="s-label">${l}</div><div class="s-value">${esc(v)}</div></div>`).join("");
+  const recent = runs.slice(0, 8);
+  $("#ov-recent").innerHTML = recent.length ? tableHead([{t:"RUN"},{t:"CONTAINER"},{t:"STATUS"},{t:"CREATED"},{t:"DURATION"}]) + recent.map(r =>
+    `<div class="t-row"><div class="t-cell" style="font-family:var(--font-mono);font-size:11px">${esc(r.run_id)}</div>` +
+    `<div class="t-cell">${esc(r.container_id)}</div>` +
+    `<div class="t-cell">${statusChip(r.status)}</div>` +
+    `<div class="t-cell">${ago(r.created_at)}</div>` +
+    `<div class="t-cell">${fmtMs(durMs(r))}</div></div>`
+  ).join("") : empty("No runs yet — submit via <code>POST /runs</code> or <code>boxlet run</code>.");
+  note("#ov-refresh", "updated "+new Date().toLocaleTimeString());
+}
+loaders.overview = loadOverview;
+$("#ov-refresh-btn").addEventListener("click", loadOverview);
+
+/* ---------- executions ---------- */
+async function loadExecutions() {
+  note("#ex-refresh", "loading…");
+  const [runs, meta] = await Promise.all([api("/runs"), api("/api/meta")]);
+  $("#ex-receipt-dir").textContent = meta.state_root + "/receipts";
+  $("#ex-table").innerHTML = runs.length ? tableHead([{t:"RUN"},{t:"CONTAINER"},{t:"STATUS"},{t:"CREATED"},{t:"FINISHED"},{t:""}]) + runs.map(r => {
+    const hasResult = !!r.result;
+    const det = detailRow(r.run_id,
+      kv("container_id", esc(r.container_id)) +
+      kv("status", statusChip(r.status)) +
+      (r.error ? kv("error", `<span style="color:var(--color-violated)">${esc(r.error.code)}: ${esc(r.error.message)}</span>`) : "") +
+      (hasResult ? kv("exit_code", esc(r.result.exit_code ?? "signal")) + kv("duration", fmtMs(durMs(r))) +
+        kv("stdout bytes", esc((r.result.stdout || []).length)) + kv("stderr bytes", esc((r.result.stderr || []).length)) +
+        (r.result.violations && (r.result.violations.timed_out || r.result.violations.oom_killed) ? kv("violations", `<span style="color:var(--color-violated)">${esc(JSON.stringify(r.result.violations))}</span>`) : "") : "") +
+      (r.receipt ? kv("receipt", `<a class="kv-link" href="/api/receipts/${encodeURIComponent(r.receipt.receipt_id)}" target="_blank">${esc(r.receipt.receipt_id)}</a>`) : "") +
+      `<div style="margin-top:10px;display:flex;gap:8px">` +
+      `<a class="btn" style="padding:5px 10px;font-size:10px" href="/runs/${encodeURIComponent(r.run_id)}/output?stream=stdout" target="_blank">stdout</a>` +
+      `<a class="btn" style="padding:5px 10px;font-size:10px" href="/runs/${encodeURIComponent(r.run_id)}/output?stream=stderr" target="_blank">stderr</a>` +
+      `<a class="btn" style="padding:5px 10px;font-size:10px" href="/runs/${encodeURIComponent(r.run_id)}/artifacts" target="_blank">artifacts</a>` +
+      (r.status === "queued" || r.status === "running" ? `<button class="btn" style="padding:5px 10px;font-size:10px" data-cancel="${esc(r.run_id)}">cancel</button>` : "") +
+      `</div>`);
+    return `<div class="t-row" data-toggle="det-${esc(r.run_id)}" style="cursor:pointer">` +
+      `<div class="t-cell" style="font-family:var(--font-mono);font-size:11px">${esc(r.run_id)}</div>` +
+      `<div class="t-cell">${esc(r.container_id)}</div>` +
+      `<div class="t-cell">${statusChip(r.status)}</div>` +
+      `<div class="t-cell">${fmtTs(r.created_at)}</div>` +
+      `<div class="t-cell">${fmtTs(r.finished_at)}</div>` +
+      `<div class="t-cell" style="text-align:right;color:var(--color-slate)">▸</div></div>` + det;
+  }).join("") : empty("No runs in the registry.");
+  note("#ex-refresh", runs.length + " runs · updated " + new Date().toLocaleTimeString());
+}
+loaders.executions = loadExecutions;
+$("#ex-refresh-btn").addEventListener("click", loadExecutions);
+document.addEventListener("click", async e => {
+  const t = e.target.closest("[data-toggle]");
+  if (t) { const d = document.getElementById(t.dataset.toggle); if (d) d.classList.toggle("open"); return; }
+  const c = e.target.closest("[data-cancel]");
+  if (c) {
+    c.disabled = true;
+    try { await fetch(`/runs/${encodeURIComponent(c.dataset.cancel)}`, { method: "DELETE" }); loadExecutions(); }
+    catch (_) { c.disabled = false; }
+  }
+});
+
+/* ---------- sessions ---------- */
+const RESUME_RANK = { vm_state_restore: 3, fs_snapshot_restart: 2, fresh_start: 1 };
+async function loadSessions() {
+  note("#se-refresh", "loading…");
+  const sessions = await api("/api/sessions");
+  $("#se-table").innerHTML = sessions.length ? tableHead([{t:"SESSION"},{t:"NAME"},{t:"BACKEND"},{t:"STEPS"},{t:"STRONGEST RESUME"},{t:"UPDATED"},{t:""}]) + sessions.map(s => {
+    const best = s.steps.reduce((m, st) => Math.max(m, RESUME_RANK[st.resume_class] || 0), 0);
+    const bestName = Object.keys(RESUME_RANK).find(k => RESUME_RANK[k] === best) || "—";
+    const steps = s.steps.map(st =>
+      kv(`#${st.seq}`, `<span class="mono" style="font-size:10px">${esc(st.label || "")}${st.command ? " — " + esc(st.command.join(" ")) : ""}</span>` +
+         `<br><span style="font-size:10px;color:var(--color-slate)">${esc(st.status)} · ${esc(st.resume_class)}${st.receipt_id ? " · "+esc(st.receipt_id) : ""}</span>`)
+    ).join("");
+    const det = detailRow(s.session_id,
+      kv("session_id", esc(s.session_id)) + kv("bundle", `<span style="font-size:10px">${esc(s.bundle)}</span>`) +
+      kv("created", fmtTs(new Date(s.created_at_unix_ms).toISOString())) +
+      kv("steps", esc(s.steps.length)) + `<div style="margin-top:10px">${steps || empty("no steps")}</div>`);
+    return `<div class="t-row" data-toggle="det-${esc(s.session_id)}" style="cursor:pointer">` +
+      `<div class="t-cell" style="font-family:var(--font-mono);font-size:11px">${esc(s.session_id)}</div>` +
+      `<div class="t-cell">${esc(s.name)}</div>` +
+      `<div class="t-cell">${esc(s.backend)}</div>` +
+      `<div class="t-cell">${esc(s.steps.length)}</div>` +
+      `<div class="t-cell"><span class="chip" style="padding:1px 8px"><span class="dot dot-verified"></span><span style="font-size:9px">${esc(bestName)}</span></span></div>` +
+      `<div class="t-cell">${unixAgo(s.updated_at_unix_ms/1000)}</div>` +
+      `<div class="t-cell" style="text-align:right;color:var(--color-slate)">▸</div></div>` + det;
+  }).join("") : empty("No sessions — create with <code>boxlet session create</code>.");
+  note("#se-refresh", sessions.length + " sessions · updated " + new Date().toLocaleTimeString());
+}
+loaders.sessions = loadSessions;
+$("#se-refresh-btn").addEventListener("click", loadSessions);
+
+/* ---------- snapshots ---------- */
+async function loadSnapshots() {
+  note("#sn-refresh", "loading…");
+  const [entries, stats] = await Promise.all([api("/api/vm-snapshots"), api("/api/vm-snapshots/stats")]);
+  $("#sn-stats").innerHTML = [
+    ["SNAPSHOTS", stats.snapshots], ["TOTAL SIZE", fmtBytes(stats.total_bytes)],
+    ["SHARED PAYLOADS", stats.shared_payload_snapshots],
+  ].map(([l,v]) => `<div class="stat-card"><div class="s-label">${l}</div><div class="s-value">${esc(v)}</div></div>`).join("");
+  $("#sn-table").innerHTML = entries.length ? tableHead([{t:"SNAPSHOT"},{t:"PARENT"},{t:"PAYLOAD"},{t:"CPU TEMPLATE"},{t:"MEM"},{t:"VCpu"},{t:"SIZE"},{t:"CREATED"}]) + entries.map(e => {
+    const m = e.manifest;
+    return `<div class="t-row">` +
+      `<div class="t-cell" style="font-family:var(--font-mono);font-size:11px">${esc(m.id)}${m.session ? ` <span class="chip" style="padding:1px 6px"><span style="font-size:9px">${esc(m.session)}</span></span>` : ""}</div>` +
+      `<div class="t-cell" style="font-size:11px">${m.parent_id ? esc(m.parent_id) : "—"}</div>` +
+      `<div class="t-cell" style="font-size:11px">${m.payload_source !== m.id ? `<span style="color:var(--color-degraded)">shared → ${esc(m.payload_source)}</span>` : "owned"}</div>` +
+      `<div class="t-cell">${esc(m.cpu_template)}</div>` +
+      `<div class="t-cell">${esc(m.mem_mib)}MiB</div>` +
+      `<div class="t-cell">${esc(m.vcpu_count)}</div>` +
+      `<div class="t-cell">${fmtBytes(e.size_bytes)}</div>` +
+      `<div class="t-cell">${unixAgo(m.created_at_unix)}</div></div>`;
+  }).join("") : empty("No VM snapshots — create with <code>boxlet checkpoint create</code> (requires Firecracker/KVM).");
+  note("#sn-refresh", entries.length + " snapshots · updated " + new Date().toLocaleTimeString());
+}
+loaders.snapshots = loadSnapshots;
+$("#sn-refresh-btn").addEventListener("click", loadSnapshots);
+
+/* ---------- receipts ---------- */
+async function loadReceipts() {
+  note("#rc-refresh", "loading…");
+  const receipts = await api("/api/receipts");
+  $("#rc-table").innerHTML = receipts.length ? tableHead([{t:"RECEIPT"},{t:"CONTAINER"},{t:"BACKEND"},{t:"EXIT"},{t:"DURATION"},{t:"SIGNED"},{t:"ISSUED"},{t:""}]) + receipts.map(r => {
+    const det = detailRow(r.receipt_id,
+      kv("receipt_id", `<span style="font-size:10px">${esc(r.receipt_id)}</span>`) +
+      kv("image_digest", `<span style="font-size:10px">${esc(r.bindings.image_digest || "—")}</span>`) +
+      kv("input_digest", `<span style="font-size:10px">${esc(r.bindings.input_digest)}</span>`) +
+      kv("policy_digest", `<span style="font-size:10px">${esc(r.bindings.policy_digest)}</span>`) +
+      kv("audit head", `<span style="font-size:10px">${esc(r.audit.ledger_head_sha256 || "—")}</span>`) +
+      `<div style="margin-top:10px"><a class="btn" style="padding:5px 10px;font-size:10px" href="/api/receipts/${encodeURIComponent(r.receipt_id)}" target="_blank">raw json</a></div>`);
+    return `<div class="t-row" data-toggle="det-${esc(r.receipt_id)}" style="cursor:pointer">` +
+      `<div class="t-cell" style="font-family:var(--font-mono);font-size:11px">${esc(r.receipt_id)}</div>` +
+      `<div class="t-cell">${esc(r.bindings.container_id)}</div>` +
+      `<div class="t-cell">${esc(r.bindings.backend)}</div>` +
+      `<div class="t-cell">${r.result.exit_code ?? "—"}</div>` +
+      `<div class="t-cell">${fmtMs(r.result.duration_ms)}</div>` +
+      `<div class="t-cell">${r.signature ? `<span class="chip" style="padding:1px 8px"><span class="dot dot-verified"></span><span style="font-size:9px">signed</span></span>` : `<span style="color:var(--color-slate);font-size:11px">unsigned</span>`}</div>` +
+      `<div class="t-cell">${unixAgo(r.issued_at_unix_ms/1000)}</div>` +
+      `<div class="t-cell" style="text-align:right;color:var(--color-slate)">▸</div></div>` + det;
+  }).join("") : empty("No receipts — enable with the engine receipt dir (<code>&lt;state_root&gt;/receipts</code>).");
+  note("#rc-refresh", receipts.length + " receipts · updated " + new Date().toLocaleTimeString());
+}
+loaders.receipts = loadReceipts;
+$("#rc-refresh-btn").addEventListener("click", loadReceipts);
+
+/* ---------- audit ---------- */
+async function loadAudit() {
+  note("#au-refresh", "loading…");
+  try {
+    const a = await api("/api/audit");
+    const s = a.summary || {};
+    if (a.empty) {
+      $("#au-body").innerHTML = `<div class="card" style="padding:0"><div class="empty-state">Audit ledger configured at <code>${esc(a.path)}</code> but no events recorded yet.<br><br>Lifecycle events are written when runs execute on the Linux backend.</div></div>`;
+      note("#au-refresh", "empty ledger");
+      return;
+    }
+    const chainsOk = s.hash_chain_valid !== false && s.sha256_chain_valid !== false && s.chronological_valid !== false;
+    const ok = a.integrity_ok && chainsOk;
+    $("#au-body").innerHTML = `
+      <div class="stat-row">
+        <div class="stat-card"><div class="s-label">RECORDS</div><div class="s-value">${esc(s.total_records ?? "—")}</div></div>
+        <div class="stat-card"><div class="s-label">RUNS</div><div class="s-value">${esc(s.runs_completed ?? "—")} <span style="font-size:11px;color:var(--color-slate)">(${esc(s.runs_succeeded ?? 0)} ok / ${esc(s.runs_failed ?? 0)} failed)</span></div></div>
+        <div class="stat-card"><div class="s-label">INTEGRITY</div><div class="s-value" style="color:${ok ? "var(--color-patina)" : "var(--color-violated)"}">${ok ? "verified ✓" : "FAILED ✗"}</div></div>
+      </div>
+      <div class="card" style="padding:0">
+        <div style="padding:12px 20px;border-bottom:1px solid #EDE7DC"><span class="panel-label" style="padding:0">LEDGER</span></div>
+        <div class="kv-rows" style="padding:6px 20px 14px">
+          ${kv("path", `<span style="font-size:10px">${esc(a.path)}</span>`)}
+          ${kv("hash chain", `<span style="font-size:10px">${esc(s.hash_chain_valid === false ? "INVALID" : "valid")}</span>`)}
+          ${kv("sha256 chain", `<span style="font-size:10px">${esc(s.sha256_chain_valid === false ? "INVALID" : "valid")}</span>`)}
+          ${kv("chronological", `<span style="font-size:10px">${esc(s.chronological_valid === false ? "VIOLATED" : "valid")}</span>`)}
+          ${kv("ledger head", `<span style="font-size:10px">${esc(s.head_hash_sha256 || "—")}</span>`)}
+          ${s.egress_denied_count ? kv("egress denied", `<span style="color:var(--color-violated)">${esc(s.egress_denied_count)}</span>`) : ""}
+        </div>
+      </div>
+      <div class="note-line">Append-only JSONL ledger; each record carries a hash chain. Verify offline with <code>boxlet audit verify &lt;path&gt;</code>.</div>`;
+    note("#au-refresh", "updated " + new Date().toLocaleTimeString());
+  } catch (e) {
+    $("#au-body").innerHTML = `<div class="card" style="padding:0"><div class="empty-state">No audit ledger configured for this serve instance.<br><br>Restart with <code>boxlet serve --audit-log /path/to/audit.jsonl</code> to record lifecycle events and expose integrity verification here.</div></div>`;
+    note("#au-refresh", "not configured");
+  }
+}
+loaders.audit = loadAudit;
+$("#au-refresh-btn").addEventListener("click", loadAudit);
+
+/* ---------- diagnostics ---------- */
+async function loadDiagnostics() {
+  note("#dg-refresh", "loading…");
+  try {
+    const d = await api("/api/doctor");
+    const rows = (d.checks || []).map(c =>
+      `<div class="check-row"><span class="check-dot ${c.status === "pass" ? "ok" : c.status === "warn" ? "warn" : "fail"}"></span>` +
+      `<span class="c-label">${esc(c.name)}</span>` +
+      `<span class="c-value" ${c.status !== "pass" ? 'style="color:var(--color-violated)"' : ""}>${esc(c.detail)}${c.remediation ? ` — ${esc(c.remediation)}` : ""}</span></div>`
+    ).join("");
+    $("#dg-body").innerHTML = `
+      <div class="stat-row">
+        <div class="stat-card"><div class="s-label">OVERALL</div><div class="s-value" style="color:${d.overall_ready ? "var(--color-patina)" : "var(--color-violated)"}">${d.overall_ready ? "READY" : "NOT READY"}</div></div>
+        <div class="stat-card"><div class="s-label">HOST</div><div class="s-value" style="font-size:14px">${esc(d.host_os)} · ${esc(d.host_arch)}</div></div>
+      </div>
+      <div class="card" style="padding:0">
+        <div style="padding:12px 20px;border-bottom:1px solid #EDE7DC"><span class="panel-label" style="padding:0">DOCTOR — host preflight</span></div>
+        <div style="padding:8px 20px 14px">${rows}</div>
+      </div>
+      <div class="note-line">Same checks as <code>boxlet doctor</code>; run it directly for the full report.</div>`;
+    note("#dg-refresh", "updated " + new Date().toLocaleTimeString());
+  } catch (e) {
+    $("#dg-body").innerHTML = empty("Diagnostics unavailable on this platform.");
+    note("#dg-refresh", "unavailable");
+  }
+}
+loaders.diagnostics = loadDiagnostics;
+$("#dg-refresh-btn").addEventListener("click", loadDiagnostics);
+
+/* ---------- boot ---------- */
+loadOverview();
+</script>
+</body>
+</html>

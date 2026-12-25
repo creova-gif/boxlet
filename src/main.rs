@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "linux")]
 use std::io::Write;
+#[cfg(unix)]
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 #[cfg(target_os = "linux")]
@@ -1021,6 +1023,10 @@ enum Commands {
         /// cgroup v2 parent for the Linux backend.
         #[arg(long, default_value = "/sys/fs/cgroup/boxlet.slice")]
         cgroup_parent: PathBuf,
+        /// Also listen for HTTP on a loopback TCP address (e.g. `127.0.0.1:8080`)
+        /// so the browser console at `/console` and `/api/*` are reachable.
+        #[arg(long, conflicts_with = "stdio")]
+        bind: Option<SocketAddr>,
     },
     /// Generate a validated Firecracker or `libkrun` microVM configuration from an OCI bundle.
     MicrovmConfig {
@@ -1586,6 +1592,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             stdio,
             root,
             cgroup_parent,
+            bind,
         } => {
             let config = boxlet::ServeConfig {
                 socket_path: socket.or_else(|| {
@@ -1598,6 +1605,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 stdio,
                 state_root: root,
                 cgroup_parent,
+                bind,
+                audit_log: cli.audit_log.clone(),
             };
             boxlet::run_serve(config)?;
             Ok(ExitCode::SUCCESS)

@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+#### Serve read API, browser console, and loopback TCP transport (ADR-024)
+- **`boxlet serve` read endpoints:** `GET /runs` (registry list), `GET /api/meta`, `GET /api/sessions[/:id]`, `GET /api/vm-snapshots[/stats]`, `GET /api/receipts[/:id]`, `GET /api/audit`, `GET /api/doctor` — all read-only, all backed by the real on-disk stores (`$BOXLET_HOME/sessions`, `$BOXLET_HOME/vm-snapshots`, `<state_root>/receipts`, `--audit-log`), never fabricated data.
+- **Embedded browser console:** `GET /console` (and `/`) serves a single-file UI (`console/index.html` + `console/brand.css`, Paper brand tokens) with Overview, Executions, Sessions, Snapshots, Receipts, Audit, and Diagnostics views that fetch the live API — including run cancellation and receipt/audit inspection.
+- **`boxlet serve --bind <addr>`:** opt-in loopback TCP listener alongside the Unix socket sharing one `ServeState`; non-loopback binds are rejected before spawn (the control API is unauthenticated by design). `--bind` conflicts with `--stdio`.
+- **Audit wiring:** `--audit-log` now attaches a `JsonlAuditLogger` to the serve engine on Linux, so API-submitted runs record ledger events verifiable via `GET /api/audit`.
+
 #### V11-M3 foundation — VM checkpoint store, fork GC, and Firecracker snapshot API (ADR-022)
 - **`boxlet checkpoint` subcommand group:** `create`/`fork`/`restore` drive a running Firecracker VMM over its `--api-sock` via the new attach-only `FirecrackerApiClient` (`PUT /snapshot/create`, `PUT /snapshot/load`); `list`/`gc`/`stats` operate on the local store without KVM.
 - **`src/vmsnap.rs` — `VmSnapshotStore`:** versioned `VmSnapshotManifest` pinning snapshot-format version, CPU template, kernel release, mem/vCPU, and tap/block/vsock plumbing; fork lineage (`parent_id`) with payload sharing (`payload_source`) until divergence; fail-closed `resolve_payload`.

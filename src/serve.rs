@@ -14,6 +14,7 @@ use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
+use std::net::{SocketAddr, TcpListener};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -50,6 +51,12 @@ pub struct ServeConfig {
     pub state_root: PathBuf,
     /// cgroup v2 parent passed to `LinuxBackend`.
     pub cgroup_parent: PathBuf,
+    /// Optional loopback TCP bind (e.g. `127.0.0.1:8080`) exposing the same
+    /// HTTP API plus the browser console at `/console`.
+    pub bind: Option<SocketAddr>,
+    /// Optional append-only audit ledger path; enables `GET /api/audit` and
+    /// records run lifecycle events when the Linux engine is active.
+    pub audit_log: Option<PathBuf>,
 }
 
 impl ServeConfig {
@@ -221,7 +228,13 @@ impl ServeState {
             config.state_root.clone(),
             config.cgroup_parent.clone(),
         ))
-        .with_receipt_dir(config.state_root.join("receipts"));
+        .with_receipt_dir(config.state_root.join("receipts"))
+        .with_optional_audit_logger(
+            config
+                .audit_log
+                .clone()
+                .map(crate::audit::JsonlAuditLogger::new),
+        );
         Self {
             registry: Mutex::new(Registry::new()),
             #[cfg(target_os = "linux")]
@@ -357,6 +370,16 @@ impl ServeState {
         let mut reg = self.registry.lock().unwrap_or_else(|p| p.into_inner());
         reg.gc(self.config.run_ttl());
         reg.runs.get(run_id).map(|e| e.record.clone())
+    }
+
+    /// Lists run records newest-first, capped at 256 entries.
+    fn list_runs(&self) -> Vec<RunRecord> {
+        let mut reg = self.registry.lock().unwrap_or_else(|p| p.into_inner());
+        reg.gc(self.config.run_ttl());
+        let mut records: Vec<RunRecord> = reg.runs.values().map(|e| e.record.clone()).collect();
+        records.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        records.truncate(256);
+        records
     }
 
     /// Cancels a run: queued jobs are cancelled immediately; running jobs are
@@ -660,6 +683,18 @@ fn route(state: &ServeState, req: &HttpRequest) -> HttpResponse {
         },
         ("GET", ["runs", id, "output"]) => run_output(state, id, req.query.as_deref()),
         ("GET", ["runs", id, "artifacts"]) => run_artifacts(state, id),
+        ("GET", []) | ("GET", ["console"]) => console_html(),
+        ("GET", ["console", "brand.css"]) => console_css(),
+        ("GET", ["runs"]) => HttpResponse::json(200, "OK", &state.list_runs()),
+        ("GET", ["api", "meta"]) => api_meta(state),
+        ("GET", ["api", "sessions"]) => api_sessions(),
+        ("GET", ["api", "sessions", id]) => api_session(id),
+        ("GET", ["api", "vm-snapshots", "stats"]) => api_vm_snapshot_stats(),
+        ("GET", ["api", "vm-snapshots"]) => api_vm_snapshots(),
+        ("GET", ["api", "receipts"]) => api_receipts(state),
+        ("GET", ["api", "receipts", id]) => api_receipt(state, id),
+        ("GET", ["api", "audit"]) => api_audit(state),
+        ("GET", ["api", "doctor"]) => api_doctor(state),
         _ => HttpResponse::error(
             404,
             "Not Found",
@@ -798,9 +833,209 @@ fn run_artifacts(state: &ServeState, run_id: &str) -> HttpResponse {
     )
 }
 
-fn handle_connection(state: &Arc<ServeState>, mut stream: UnixStream) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+/// Embedded browser console (Paper brand file 01M8MC3CEVP9M2MM18X17DEVD3).
+const CONSOLE_HTML: &str = include_str!("../console/index.html");
+const CONSOLE_CSS: &str = include_str!("../console/brand.css");
+
+fn console_html() -> HttpResponse {
+    HttpResponse::raw(
+        200,
+        "OK",
+        "text/html; charset=utf-8",
+        CONSOLE_HTML.as_bytes().to_vec(),
+    )
+}
+
+fn console_css() -> HttpResponse {
+    HttpResponse::raw(
+        200,
+        "OK",
+        "text/css; charset=utf-8",
+        CONSOLE_CSS.as_bytes().to_vec(),
+    )
+}
+
+/// `GET /api/meta` — server identity, transport, and store locations.
+fn api_meta(state: &ServeState) -> HttpResponse {
+    HttpResponse::json(
+        200,
+        "OK",
+        &serde_json::json!({
+            "schema": "boxlet-serve-meta/v1",
+            "version": env!("CARGO_PKG_VERSION"),
+            "backend": state.backend_name(),
+            "workers": state.workers(),
+            "bind": state.config.bind.map(|a| a.to_string()),
+            "socket_path": state.config.socket_path,
+            "stdio": state.config.stdio,
+            "state_root": state.config.state_root,
+            "cgroup_parent": state.config.cgroup_parent,
+            "boxlet_home": crate::receipt::boxlet_home(),
+            "audit_log": state.config.audit_log,
+        }),
+    )
+}
+
+fn store_error(err: &crate::error::BoxletError) -> HttpResponse {
+    HttpResponse::error(
+        500,
+        "Internal Server Error",
+        ApiError::new("state_store", err.to_string(), true),
+    )
+}
+
+/// `GET /api/sessions` — every `boxlet-session/v1` document in the default store.
+fn api_sessions() -> HttpResponse {
+    let store = crate::session::SessionStore::new(crate::session::SessionStore::default_dir());
+    match store.list() {
+        Ok(sessions) => HttpResponse::json(200, "OK", &sessions),
+        Err(e) => store_error(&e),
+    }
+}
+
+/// `GET /api/sessions/:id` — one session document.
+fn api_session(id: &str) -> HttpResponse {
+    if id.contains(['/', '\\']) || id.contains("..") {
+        return HttpResponse::error(
+            400,
+            "Bad Request",
+            ApiError::new("invalid_request", "invalid session id", false),
+        );
+    }
+    let store = crate::session::SessionStore::new(crate::session::SessionStore::default_dir());
+    match store.load(id) {
+        Ok(session) => HttpResponse::json(200, "OK", &session),
+        Err(e) => store_error(&e),
+    }
+}
+
+fn vm_snapshot_store() -> Result<crate::vmsnap::VmSnapshotStore> {
+    crate::vmsnap::VmSnapshotStore::new(crate::receipt::boxlet_home().join("vm-snapshots"))
+}
+
+/// `GET /api/vm-snapshots` — registered VM snapshot manifests + accounting.
+fn api_vm_snapshots() -> HttpResponse {
+    match vm_snapshot_store().and_then(|s| s.list()) {
+        Ok(entries) => HttpResponse::json(200, "OK", &entries),
+        Err(e) => store_error(&e),
+    }
+}
+
+/// `GET /api/vm-snapshots/stats` — aggregate store metrics.
+fn api_vm_snapshot_stats() -> HttpResponse {
+    match vm_snapshot_store().and_then(|s| s.stats()) {
+        Ok(stats) => HttpResponse::json(200, "OK", &stats),
+        Err(e) => store_error(&e),
+    }
+}
+
+/// Receipt directory for this serve instance (`<state_root>/receipts`).
+fn receipt_dir(state: &ServeState) -> PathBuf {
+    state.config.state_root.join("receipts")
+}
+
+/// `GET /api/receipts` — persisted `boxlet-receipt/v1` documents, newest first.
+fn api_receipts(state: &ServeState) -> HttpResponse {
+    let dir = receipt_dir(state);
+    let mut receipts = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if let Ok(receipt) = serde_json::from_str::<crate::receipt::Receipt>(&text) {
+                    receipts.push(receipt);
+                }
+            }
+        }
+    }
+    receipts.sort_by_key(|r| std::cmp::Reverse(r.issued_at_unix_ms));
+    receipts.truncate(256);
+    HttpResponse::json(200, "OK", &receipts)
+}
+
+/// `GET /api/receipts/:id` — one receipt document (`<id>` is the receipt_id).
+fn api_receipt(state: &ServeState, id: &str) -> HttpResponse {
+    if id.contains(['/', '\\']) || id.contains("..") {
+        return HttpResponse::error(
+            400,
+            "Bad Request",
+            ApiError::new("invalid_request", "invalid receipt id", false),
+        );
+    }
+    let path = receipt_dir(state).join(format!("{id}.json"));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => {
+            return HttpResponse::error(
+                404,
+                "Not Found",
+                ApiError::new("receipt_not_found", "unknown receipt id", false),
+            )
+        }
+    };
+    match serde_json::from_str::<crate::receipt::Receipt>(&text) {
+        Ok(receipt) => HttpResponse::json(200, "OK", &receipt),
+        Err(e) => store_error(&crate::error::BoxletError::Registry {
+            reason: format!("corrupt receipt {id}: {e}"),
+        }),
+    }
+}
+
+/// `GET /api/audit` — integrity + summary of the configured audit ledger.
+fn api_audit(state: &ServeState) -> HttpResponse {
+    let Some(path) = state.config.audit_log.clone() else {
+        return HttpResponse::error(
+            404,
+            "Not Found",
+            ApiError::new(
+                "audit_not_configured",
+                "serve was started without --audit-log",
+                false,
+            ),
+        );
+    };
+    let logger = crate::audit::JsonlAuditLogger::new(path.clone());
+    // A configured-but-never-written ledger is an empty, valid ledger.
+    if !path.exists() {
+        return HttpResponse::json(
+            200,
+            "OK",
+            &serde_json::json!({
+                "path": path,
+                "integrity_ok": true,
+                "empty": true,
+                "summary": crate::audit::AuditSummary::default(),
+            }),
+        );
+    }
+    let integrity = logger.verify_integrity().unwrap_or(false);
+    match logger.summarize() {
+        Ok(summary) => HttpResponse::json(
+            200,
+            "OK",
+            &serde_json::json!({
+                "path": path,
+                "integrity_ok": integrity,
+                "summary": summary,
+            }),
+        ),
+        Err(e) => store_error(&e),
+    }
+}
+
+/// `GET /api/doctor` — host readiness diagnostics (same checks as `boxlet doctor`).
+fn api_doctor(state: &ServeState) -> HttpResponse {
+    let report = crate::doctor::run_doctor(&state.config.state_root, &state.config.cgroup_parent);
+    HttpResponse::json(200, "OK", &report)
+}
+
+fn handle_connection<S>(state: &Arc<ServeState>, mut stream: S)
+where
+    S: Read + Write,
+{
     let request = match read_http_request(&mut stream) {
         Ok(Some(req)) => req,
         Ok(None) => return,
@@ -873,11 +1108,38 @@ pub fn run_socket_server(state: Arc<ServeState>, socket_path: &Path) -> Result<(
     for conn in listener.incoming() {
         match conn {
             Ok(stream) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
                 let conn_state = Arc::clone(&state);
                 std::thread::spawn(move || handle_connection(&conn_state, stream));
             }
             Err(e) => {
                 eprintln!("boxlet serve: accept error: {e}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Runs the loopback TCP HTTP server (browser-console transport). The bind
+/// address is validated to loopback by [`run_serve`] before this is spawned.
+pub fn run_tcp_server(state: Arc<ServeState>, bind: SocketAddr) -> Result<()> {
+    let listener = TcpListener::bind(bind).map_err(|source| BoxletError::StateStore {
+        path: PathBuf::from(format!("tcp://{bind}")),
+        source,
+    })?;
+    eprintln!("boxlet serve: listening on http://{bind} (console: http://{bind}/console)");
+    for conn in listener.incoming() {
+        match conn {
+            Ok(stream) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+                let _ = stream.set_nodelay(true);
+                let conn_state = Arc::clone(&state);
+                std::thread::spawn(move || handle_connection(&conn_state, stream));
+            }
+            Err(e) => {
+                eprintln!("boxlet serve: tcp accept error: {e}");
             }
         }
     }
@@ -1056,9 +1318,26 @@ fn handle_jsonrpc(state: &ServeState, line: &str) -> Option<String> {
     }
 }
 
-/// Entrypoint used by `boxlet serve`: spawns workers and serves socket or stdio.
+/// Entrypoint used by `boxlet serve`: spawns workers and serves socket, TCP,
+/// or stdio transports. A `--bind` address adds a loopback TCP listener
+/// alongside the Unix socket so the browser console is reachable.
 pub fn run_serve(config: ServeConfig) -> Result<()> {
+    if let Some(bind) = config.bind {
+        if !bind.ip().is_loopback() {
+            return Err(BoxletError::Registry {
+                reason: format!("--bind must be a loopback address, got {bind}"),
+            });
+        }
+    }
     let state = Arc::new(ServeState::new(config.clone()));
+    if let Some(bind) = config.bind {
+        let tcp_state = Arc::clone(&state);
+        std::thread::spawn(move || {
+            if let Err(e) = run_tcp_server(tcp_state, bind) {
+                eprintln!("boxlet serve: tcp listener failed: {e}");
+            }
+        });
+    }
     if config.stdio {
         #[cfg(unix)]
         {
@@ -1139,6 +1418,8 @@ mod tests {
             stdio: true,
             state_root: PathBuf::from("/tmp/boxlet-test"),
             cgroup_parent: PathBuf::from("/tmp/boxlet-test-cg"),
+            bind: None,
+            audit_log: None,
         }));
         let resp = route(
             &state,
@@ -1162,6 +1443,76 @@ mod tests {
         assert_eq!(resp.status, 404);
     }
 
+    fn get(state: &ServeState, path: &str) -> HttpResponse {
+        route(
+            state,
+            &HttpRequest {
+                method: "GET".into(),
+                path: path.into(),
+                query: None,
+                body: vec![],
+            },
+        )
+    }
+
+    #[test]
+    fn console_and_api_routes_respond() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = ServeState::new(ServeConfig {
+            socket_path: None,
+            stdio: true,
+            state_root: tmp.path().to_path_buf(),
+            cgroup_parent: tmp.path().join("cg"),
+            bind: Some("127.0.0.1:8080".parse().unwrap()),
+            audit_log: None,
+        });
+
+        let resp = get(&state, "/console");
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.content_type, "text/html; charset=utf-8");
+        assert!(resp
+            .body
+            .windows(b"boxlet console".len())
+            .any(|w| w == b"boxlet console"));
+
+        let resp = get(&state, "/console/brand.css");
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.content_type, "text/css; charset=utf-8");
+
+        let resp = get(&state, "/");
+        assert_eq!(resp.status, 200);
+
+        let resp = get(&state, "/api/meta");
+        assert_eq!(resp.status, 200);
+        let meta: serde_json::Value = serde_json::from_slice(&resp.body).unwrap();
+        assert_eq!(meta["schema"], "boxlet-serve-meta/v1");
+        assert_eq!(meta["bind"], "127.0.0.1:8080");
+
+        for path in [
+            "/runs",
+            "/api/sessions",
+            "/api/vm-snapshots",
+            "/api/vm-snapshots/stats",
+            "/api/receipts",
+            "/api/doctor",
+        ] {
+            let resp = get(&state, path);
+            assert_eq!(resp.status, 200, "{path} should return 200");
+        }
+
+        // Unconfigured audit ledger reports an honest 404, not fake data.
+        let resp = get(&state, "/api/audit");
+        assert_eq!(resp.status, 404);
+        let body: serde_json::Value = serde_json::from_slice(&resp.body).unwrap();
+        assert_eq!(body["error"]["code"], "audit_not_configured");
+
+        // Traversal attempts are rejected.
+        let resp = get(&state, "/api/sessions/..");
+        assert_eq!(resp.status, 400);
+        let resp = get(&state, "/api/receipts/..%2F..%2Fetc");
+        assert_eq!(resp.status, 400);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn submit_and_get_run_roundtrip() {
@@ -1170,6 +1521,8 @@ mod tests {
             stdio: true,
             state_root: std::env::temp_dir().join("boxlet-serve-test-state"),
             cgroup_parent: std::env::temp_dir().join("boxlet-serve-test-cg"),
+            bind: None,
+            audit_log: None,
         });
         // Nonexistent bundle → invalid_request.
         let err = state
