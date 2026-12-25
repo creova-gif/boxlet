@@ -194,6 +194,10 @@ enum CheckpointCommand {
         /// `--older-than` for matching manifests).
         #[arg(long = "class-ttl", value_name = "CLASS=SECS")]
         class_ttl: Vec<String>,
+        /// Minimum age (seconds since last filesystem activity) before a
+        /// manifest-less payload dir is swept as an orphan.
+        #[arg(long)]
+        orphan_grace_secs: Option<u64>,
         /// Report what would be removed without deleting.
         #[arg(long)]
         dry_run: bool,
@@ -2837,6 +2841,21 @@ fn machine_config_resources(
     (mem, vcpu, cpu)
 }
 
+/// Fails closed when the target VMM's reported CPU template differs from the
+/// snapshot manifest's compatibility pin — cross-template restores are
+/// invalid (ADR-022). An unknown VMM template passes; the pin stays recorded
+/// for audit either way.
+fn check_cpu_template_compat(manifest_template: &str, vmm_template: Option<&str>) -> Result<()> {
+    match vmm_template {
+        Some(vmm) if vmm != manifest_template => Err(BoxletError::InvalidPolicy {
+            reason: format!(
+                "cpu template mismatch: snapshot pinned '{manifest_template}' but VMM reports '{vmm}'; cross-template restore is invalid"
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(unix)]
 fn now_unix_secs() -> u64 {
     std::time::SystemTime::now()
@@ -3432,8 +3451,11 @@ fn dispatch_checkpoint(cmd: CheckpointCommand) -> Result<ExitCode> {
             json,
         } => {
             let store = VmSnapshotStore::new(vm_snapshot_dir(snapshot_dir))?;
+            let manifest = store.load(&from)?;
             let (mem, vmstate, snap) = store.resolve_payload(&from)?;
             let client = FirecrackerApiClient::connect(&api_sock)?;
+            let (_, _, mc_cpu) = machine_config_resources(&client);
+            check_cpu_template_compat(&manifest.cpu_template, mc_cpu.as_deref())?;
             client.load_snapshot(&snap, &mem, &vmstate, !no_resume)?;
             let child = store.fork(&from, &new_id)?;
             if json {
@@ -3458,8 +3480,11 @@ fn dispatch_checkpoint(cmd: CheckpointCommand) -> Result<ExitCode> {
             json,
         } => {
             let store = VmSnapshotStore::new(vm_snapshot_dir(snapshot_dir))?;
+            let manifest = store.load(&id)?;
             let (mem, vmstate, snap) = store.resolve_payload(&id)?;
             let client = FirecrackerApiClient::connect(&api_sock)?;
+            let (_, _, mc_cpu) = machine_config_resources(&client);
+            check_cpu_template_compat(&manifest.cpu_template, mc_cpu.as_deref())?;
             client.load_snapshot(&snap, &mem, &vmstate, !no_resume)?;
             let mut registered = None;
             if let Some(new_id) = as_new {
@@ -3510,6 +3535,7 @@ fn dispatch_checkpoint(cmd: CheckpointCommand) -> Result<ExitCode> {
             max_bytes,
             keep,
             class_ttl,
+            orphan_grace_secs,
             dry_run,
             json,
         } => {
@@ -3532,6 +3558,7 @@ fn dispatch_checkpoint(cmd: CheckpointCommand) -> Result<ExitCode> {
                 max_count,
                 max_bytes,
                 keep,
+                orphan_grace_secs,
                 dry_run,
             })?;
             if json {
@@ -3543,11 +3570,19 @@ fn dispatch_checkpoint(cmd: CheckpointCommand) -> Result<ExitCode> {
                 for id in &report.protected {
                     println!("= {id} (protected: referenced by forks)");
                 }
+                for id in &report.orphans {
+                    println!("o {id} (orphan payload dir)");
+                }
+                for id in &report.suspect {
+                    println!("? {id} (suspect: unreadable manifest, kept)");
+                }
                 println!(
-                    "gc scanned={} removed={} protected={} freed_bytes={} dry_run={}",
+                    "gc scanned={} removed={} orphans={} protected={} suspect={} freed_bytes={} dry_run={}",
                     report.scanned,
                     report.removed.len(),
+                    report.orphans.len(),
                     report.protected.len(),
+                    report.suspect.len(),
                     report.freed_bytes,
                     report.dry_run
                 );
@@ -3561,11 +3596,13 @@ fn dispatch_checkpoint(cmd: CheckpointCommand) -> Result<ExitCode> {
                 println!("{}", serde_json::to_string_pretty(&stats)?);
             } else {
                 println!(
-                    "snapshots={} total_bytes={} shared_payload_snapshots={} shared_payload_owners={}",
+                    "snapshots={} total_bytes={} shared_payload_snapshots={} shared_payload_owners={} orphan_dirs={} suspect_dirs={}",
                     stats.snapshots,
                     stats.total_bytes,
                     stats.shared_payload_snapshots,
                     stats.shared_payload_owners,
+                    stats.orphan_dirs,
+                    stats.suspect_dirs,
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -3585,6 +3622,17 @@ mod tests {
         assert_eq!(parse_byte_size("4096")?, 4096);
         assert!(parse_byte_size("abc").is_err());
         assert!(parse_byte_size("").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cpu_template_compat_fails_closed_on_mismatch() -> Result<()> {
+        // Matching templates and unknown VMM templates pass.
+        check_cpu_template_compat("T2", Some("T2"))?;
+        check_cpu_template_compat("host", None)?;
+        // A reported mismatch is a hard error — never a silent restore.
+        assert!(check_cpu_template_compat("T2", Some("C3")).is_err());
+        assert!(check_cpu_template_compat("host", Some("T2")).is_err());
         Ok(())
     }
 

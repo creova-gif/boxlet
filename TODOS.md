@@ -32,7 +32,8 @@ Deferred work captured during `/plan-ceo-review` of the boxlet v11 design
   eviction, `--keep` pinning, and `--dry-run`. VM side shipped in ADR-022:
   `boxlet checkpoint gc` adds fork refcounting (payload owners referenced by
   live forks are protected), per-class TTL overrides (`--class-ttl`),
-  `--keep` pins, dry-run, and `checkpoint stats` store metrics. Still
-  needed: a sweeper for manifest-less orphan payload dirs left by crashed
-  `checkpoint create` runs, and CPU-template enforcement at restore time.
-  Surfaced by /plan-ceo-review Section 7.
+  `--keep` pins, dry-run, and `checkpoint stats` store metrics. Shipped
+  since: orphan-payload sweeper (`checkpoint gc` collects manifest-less
+  payload dirs past a grace window, reports corrupt manifests as `suspect`)
+  and CPU-template enforcement at restore (`fork`/`restore` fail closed on
+  `machine-config` mismatch). Surfaced by /plan-ceo-review Section 7.

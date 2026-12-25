@@ -38,6 +38,12 @@ pub const VMSTATE_FILE_NAME: &str = "vmstate";
 /// Firecracker snapshot-file name inside a snapshot payload directory.
 pub const SNAP_FILE_NAME: &str = "snap";
 
+/// Default grace period before a manifest-less payload directory is treated
+/// as an orphan safe to collect. A crashed `checkpoint create` leaves payload
+/// files with no `manifest.json`; the grace window protects an in-flight
+/// create whose VMM is still writing payload.
+pub const DEFAULT_ORPHAN_GRACE_SECS: u64 = 3600;
+
 fn state_store(path: &Path, source: std::io::Error) -> BoxletError {
     BoxletError::StateStore {
         path: path.to_path_buf(),
@@ -154,6 +160,12 @@ pub struct VmStoreStats {
     pub shared_payload_snapshots: usize,
     /// Payload owners referenced by at least one other snapshot.
     pub shared_payload_owners: usize,
+    /// Directories under the store base with payload files but no
+    /// `manifest.json` (e.g. left by a crashed `checkpoint create`).
+    pub orphan_dirs: usize,
+    /// Directories whose `manifest.json` exists but fails to load — never
+    /// auto-collected; they need human inspection.
+    pub suspect_dirs: usize,
 }
 
 /// Retention knobs for [`VmSnapshotStore::gc`].
@@ -176,6 +188,13 @@ pub struct VmGcOptions {
     pub max_bytes: Option<u64>,
     /// Snapshot ids that are never collected.
     pub keep: Vec<String>,
+    /// Minimum age (seconds since last filesystem activity) before a
+    /// manifest-less payload directory is collected as an orphan.
+    /// `None` uses [`DEFAULT_ORPHAN_GRACE_SECS`]; `Some(0)` collects
+    /// immediately. Orphan dirs are garbage by definition — they are not
+    /// subject to the TTL/count/byte caps, only `keep`, `dry_run`, and this
+    /// grace window.
+    pub orphan_grace_secs: Option<u64>,
     /// Report what would be removed without deleting anything.
     pub dry_run: bool,
 }
@@ -193,6 +212,13 @@ pub struct VmGcReport {
     pub freed_bytes: u64,
     /// Per-directory errors encountered; collection continued.
     pub errors: Vec<String>,
+    /// Manifest-less payload directories selected for removal (crashed
+    /// `checkpoint create` leftovers). Their bytes are included in
+    /// `freed_bytes`.
+    pub orphans: Vec<String>,
+    /// Directories with an unreadable or invalid `manifest.json`. Reported
+    /// for operator review; never auto-deleted.
+    pub suspect: Vec<String>,
     /// True when `dry_run` was set — nothing was deleted.
     pub dry_run: bool,
 }
@@ -203,6 +229,10 @@ struct GcCandidate {
     created_at_unix: u64,
     class: Option<String>,
 }
+
+/// An orphan payload dir: `(directory name, seconds since last filesystem
+/// activity)`.
+type OrphanDir = (String, u64);
 
 /// Filesystem registry of VM snapshots under `<base>/<id>/`.
 ///
@@ -332,6 +362,39 @@ impl VmSnapshotStore {
         Ok(out)
     }
 
+    /// Scans the store base for directories invisible to [`Self::list`]:
+    /// manifest-less payload dirs (orphans, returned with seconds since last
+    /// filesystem activity) and dirs whose `manifest.json` fails to load
+    /// (suspects — reported, never auto-collected). Non-directories ignored.
+    fn scan_unmanifested_dirs(&self) -> Result<(Vec<OrphanDir>, Vec<String>)> {
+        let mut orphans: Vec<OrphanDir> = Vec::new();
+        let mut suspects = Vec::new();
+        for entry in fs::read_dir(&self.base).map_err(io_err(&self.base))? {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let id = entry.file_name().to_string_lossy().into_owned();
+            let manifest_path = entry.path().join(VM_SNAPSHOT_MANIFEST_FILE);
+            if manifest_path.exists() {
+                if self.load(&id).is_err() {
+                    suspects.push(id);
+                }
+                continue;
+            }
+            match last_activity_unix(&entry.path()) {
+                Some(last) => orphans.push((id, now_unix().saturating_sub(last))),
+                // Cannot age the directory — treat as suspect rather than
+                // risk deleting something still being written.
+                None => suspects.push(id),
+            }
+        }
+        Ok((orphans, suspects))
+    }
+
     /// Forks `parent_id` into a new manifest `child_id` that shares the
     /// parent's payload until it records its own via [`Self::record_payload`].
     /// Does not touch the VMM — pair with `snapshot.load` on the child VM.
@@ -444,7 +507,10 @@ impl VmSnapshotStore {
                 ),
             ));
         }
-        let entries = self.list()?;
+        // `list()` fails only when zero manifests are readable (base
+        // existence is checked above); in that case there are no manifests
+        // to collect but orphans/suspects may still need sweeping.
+        let entries = self.list().unwrap_or_default();
         let keep: BTreeSet<&str> = opts.keep.iter().map(String::as_str).collect();
 
         // Payload owners referenced by any manifest are protected from
@@ -525,6 +591,27 @@ impl VmSnapshotStore {
             }
         }
 
+        // Orphan sweep: manifest-less payload dirs are unrecoverable garbage
+        // (crashed `checkpoint create`). They bypass the TTL/count/byte caps
+        // but still honor `keep`, `dry_run`, and the grace window that
+        // protects an in-flight create. Suspect dirs are report-only.
+        let (orphans, suspects) = self.scan_unmanifested_dirs()?;
+        report.suspect = suspects;
+        let grace = opts.orphan_grace_secs.unwrap_or(DEFAULT_ORPHAN_GRACE_SECS);
+        for (id, age_secs) in orphans {
+            if keep.contains(id.as_str()) || age_secs < grace {
+                continue;
+            }
+            let dir = self.base.join(&id);
+            report.freed_bytes = report
+                .freed_bytes
+                .saturating_add(dir_size_bytes(&dir).unwrap_or(0));
+            report.orphans.push(id.clone());
+            if !opts.dry_run {
+                let _ = fs::remove_dir_all(&dir);
+            }
+        }
+
         if !opts.dry_run {
             for id in &report.removed {
                 let dir = self.snapshot_dir(id)?;
@@ -536,7 +623,18 @@ impl VmSnapshotStore {
 
     /// Store-level metrics: snapshot count, total bytes, sharing topology.
     pub fn stats(&self) -> Result<VmStoreStats> {
-        let entries = self.list()?;
+        if !self.base.is_dir() {
+            return Err(state_store(
+                &self.base,
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "vm snapshot base directory does not exist",
+                ),
+            ));
+        }
+        // Same rule as `gc`: a store with only orphans/suspects still
+        // reports metrics instead of erroring on zero readable manifests.
+        let entries = self.list().unwrap_or_default();
         let mut stats = VmStoreStats {
             snapshots: entries.len(),
             ..VmStoreStats::default()
@@ -550,8 +648,31 @@ impl VmSnapshotStore {
             }
         }
         stats.shared_payload_owners = owners.len();
+        if let Ok((orphans, suspects)) = self.scan_unmanifested_dirs() {
+            stats.orphan_dirs = orphans.len();
+            stats.suspect_dirs = suspects.len();
+        }
         Ok(stats)
     }
+}
+
+/// Latest mtime (unix seconds) across `dir` and its immediate children —
+/// approximates the last write activity for orphan-age checks. `None` when
+/// metadata is unreadable.
+fn last_activity_unix(dir: &Path) -> Option<u64> {
+    let mut latest = fs::metadata(dir).ok()?.modified().ok()?;
+    if let Ok(children) = fs::read_dir(dir) {
+        for child in children.flatten() {
+            if let Ok(meta) = child.metadata() {
+                if let Ok(mtime) = meta.modified() {
+                    if mtime > latest {
+                        latest = mtime;
+                    }
+                }
+            }
+        }
+    }
+    latest.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
 }
 
 fn now_unix() -> u64 {
@@ -751,6 +872,55 @@ mod tests {
         })?;
         assert!(report.removed.contains(&"fast".to_string()));
         assert!(!report.removed.contains(&"slow".to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn gc_sweeps_orphan_dirs_and_reports_suspects() -> Result<()> {
+        let (_tmp, store) = temp_store()?;
+        // Orphan: payload files, no manifest (crashed `checkpoint create`).
+        let orphan_dir = store.snapshot_dir("orphan-1")?;
+        fs::create_dir_all(&orphan_dir).map_err(io_err(&orphan_dir))?;
+        for name in [MEM_FILE_NAME, VMSTATE_FILE_NAME, SNAP_FILE_NAME] {
+            fs::write(orphan_dir.join(name), b"payload").map_err(io_err(&orphan_dir))?;
+        }
+        // Pinned orphan must survive collection.
+        let pinned_dir = store.snapshot_dir("orphan-pinned")?;
+        fs::create_dir_all(&pinned_dir).map_err(io_err(&pinned_dir))?;
+        fs::write(pinned_dir.join(MEM_FILE_NAME), b"payload").map_err(io_err(&pinned_dir))?;
+        // Suspect: manifest.json present but unparseable — report only.
+        let suspect_dir = store.snapshot_dir("suspect-1")?;
+        fs::create_dir_all(&suspect_dir).map_err(io_err(&suspect_dir))?;
+        fs::write(suspect_dir.join(VM_SNAPSHOT_MANIFEST_FILE), b"not json")
+            .map_err(io_err(&suspect_dir))?;
+
+        // Huge grace: nothing is old enough — orphans kept, suspect reported.
+        let report = store.gc(&VmGcOptions {
+            orphan_grace_secs: Some(u64::MAX),
+            dry_run: false,
+            ..VmGcOptions::default()
+        })?;
+        assert!(report.orphans.is_empty());
+        assert_eq!(report.suspect, vec!["suspect-1".to_string()]);
+        assert!(orphan_dir.exists());
+
+        // Zero grace: orphans collected except pinned; suspect untouched.
+        let report = store.gc(&VmGcOptions {
+            orphan_grace_secs: Some(0),
+            keep: vec!["orphan-pinned".to_string()],
+            dry_run: false,
+            ..VmGcOptions::default()
+        })?;
+        assert!(report.orphans.contains(&"orphan-1".to_string()));
+        assert!(!report.orphans.contains(&"orphan-pinned".to_string()));
+        assert!(!orphan_dir.exists());
+        assert!(pinned_dir.exists());
+        assert!(suspect_dir.exists());
+
+        // stats() surfaces the remaining orphan + suspect counts.
+        let stats = store.stats()?;
+        assert_eq!(stats.orphan_dirs, 1);
+        assert_eq!(stats.suspect_dirs, 1);
         Ok(())
     }
 
